@@ -98,12 +98,22 @@ jobs:
       - name: cargo nextest
         run: cargo nextest run --locked --features testing
 
-      # The `query` module builds without `std`; its tests run
-      # here with the OS's own thread pinning (`src/query/tests/pin.rs`),
-      # on the two hosts with a backend.
-      - name: cargo nextest (query, no default features)
+      # Exercise native affinity and locality with the std feature disabled.
+      - name: cargo nextest (affinity and query, no default features)
         if: runner.os != 'macOS'
-        run: cargo nextest run --locked --no-default-features -E 'test(/query::tests::/)'
+        run: cargo nextest run --locked --no-default-features -E 'test(/query::tests::|cpu::binding::tests::/)'
+
+      - name: cargo test --doc (binding, no default features)
+        shell: bash
+        run: |
+          set -euo pipefail
+          listing=$(cargo test --locked --no-default-features --doc binding -- --list)
+          count=$(awk '/: test$/ { count += 1 } END { print count + 0 }' <<< "$listing")
+          if [ "$count" -lt 6 ]; then
+            printf 'Expected at least six binding doctests, found %s.\n' "$count" >&2
+            exit 1
+          fi
+          cargo test --locked --no-default-features --doc binding
 
       # nextest does not run doctests; the compile_fail placement proofs live
       # there, so this step is not optional.

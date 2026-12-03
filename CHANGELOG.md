@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Expose the thread-affinity primitives with default features disabled. The
+  native backends and restoration tokens remain allocation-free.
+
 ## 0.11.5 — 2026-11-05
 
 ### Fixed
