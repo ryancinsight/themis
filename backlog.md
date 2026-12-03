@@ -44,7 +44,7 @@ Items are ordered by priority, then dependency; delivered work lives in git hist
 - basis: c6b7c6288e19b26734883348cdb8a4802830d0cd.
 
 <a id="themis-binding-std-gate-2026-11-24"></a>
-## THEMIS-BINDING-STD-GATE-2026-11-24 — Make ADR 0006 and the thread-binding surface agree on `std` [minor] — todo
+## THEMIS-BINDING-STD-GATE-2026-11-24 — Expose thread binding without `std` [minor] — in review
 
 - Outcome: ADR 0006 and the code agree on whether the thread-binding surface needs the `std` feature. Recommended (veto point): build what the Accepted ADR decides, so the surface is available with `std` off, the build hermes's `--no-default-features` check needs.
 - Evidence: `docs/adr/0006-thread-binding-fails-closed.md:24` exports the surface "without the `std` feature", `:145-146` says `bind_current_thread` and `BindError` lose their `std` gate, while `docs/book/cpu_topology.md:120-122` (corrected by themis#153) says the binding surface "is compiled only with the `std` feature", so the book now matches the code; the ADR and `README.md:98-101` ("both work without the `std` feature and without allocating", there since `e210116`) disagree with it. At the basis `src/lib.rs:39-43`, `src/topology/mod.rs:30-34` and `src/topology/cpu/mod.rs:5-6`, `:26-30` gate `bind_current_thread`, `bind_current_thread_to`, `current_thread_affinity`, `AffinityChange`, `BindError` and `ThreadAffinity` on `std`; the gate is also present at `8ae2f14` and `e210116`. The ADR's rejected alternative "Stay `std`-only" (`:113`) is the as-built state.
@@ -55,7 +55,7 @@ Items are ordered by priority, then dependency; delivered work lives in git hist
 - Acceptance (2): a `current_thread_affinity` doctest asserts `Ok` with `len() >= 1` under `cfg!(any(target_os = "linux", windows))`, so an `Unsupported` stub fails it; the existing doctest accepts `Err(BindError::Unsupported)` (`binding.rs:111-117`). Redirect to the std-gated truth (a reading check: a grep for the phrases is defeated by rewording): ADR 0006 carries a dated revision note, its `:24` and `:145-146` say the surface needs `std` (`docs/book/cpu_topology.md:120-122` already does), `README.md:101` says both calls need the `std` feature, and the hermes item's oracle is re-specified.
 - priority: verification; milestone: M-topology-contracts; needs: none.
 - scope: `src/lib.rs`, `src/topology/mod.rs`, `src/topology/cpu/mod.rs`, `src/topology/cpu/binding.rs`, `.github/workflows/ci.yml`, `docs/adr/0006-thread-binding-fails-closed.md`, `docs/book/cpu_topology.md`, `README.md`, `CHANGELOG.md`.
-- Next step: drop the four `std` gates, add the `current_thread_affinity` assertion and the CI step, push the gates-restored probe and read its step conclusions, rewrite `docs/book/cpu_topology.md:120-122` to say the surface needs no `std` (`README.md:98-101` then holds as written), then confirm `cargo clippy --locked --all-targets --no-default-features -- -D warnings` stays clean; in hermes `backlog.md` add THEMIS-BINDING-STD-GATE-2026-11-24 to the `needs:` of HERMES-NUMA-BINDING-ON-THEMIS-2026-09-29 and name the themis commit that lands this item as its lock target.
+- Implementation: remove all four feature gates and run the binding doctests and native affinity fixtures with defaults disabled. Require at least six binding doctests to prevent a missing module from passing CI. Hermes can adopt this surface after it appears in a Themis package.
 - basis: 3399a1893ba00044853697313adefe26af878a4f.
 
 <a id="themis-efficiency-class-label"></a>

@@ -111,9 +111,11 @@ impl core::error::Error for BindError {}
 /// ```
 /// use themis::{current_thread_affinity, BindError};
 ///
-/// match current_thread_affinity() {
-///     Ok(affinity) => assert!(affinity.len() >= 1),
-///     Err(error) => assert_eq!(error, BindError::Unsupported),
+/// let affinity = current_thread_affinity();
+/// if cfg!(all(any(target_os = "linux", windows), not(miri))) {
+///     assert!(affinity.expect("the native backend must report affinity").len() >= 1);
+/// } else {
+///     assert_eq!(affinity, Err(BindError::Unsupported));
 /// }
 /// ```
 pub fn current_thread_affinity() -> Result<ThreadAffinity, BindError> {
