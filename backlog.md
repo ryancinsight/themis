@@ -1,5 +1,7 @@
 # Backlog — themis
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
 <a id="themis-stable-qualification"></a>
 ## THEMIS-STABLE-QUALIFICATION — themis stable-release qualification [patch] — todo
 - priority: verification; milestone: M-topology-contracts; basis: `8a38eb37152f`.
