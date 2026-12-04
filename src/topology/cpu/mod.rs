@@ -2,7 +2,6 @@
 
 #[cfg(windows)]
 mod affinity;
-#[cfg(feature = "std")]
 mod binding;
 mod cache;
 // Shared by the Linux NUMA and cache backends and by the Intel hybrid CPU-type
@@ -23,7 +22,6 @@ mod topology;
 // with neither they would be dead code under the lint floor.
 #[cfg(windows)]
 pub use affinity::{ProcessorAffinityGroups, ProcessorGroupAffinity};
-#[cfg(feature = "std")]
 pub use binding::{
     bind_current_thread, bind_current_thread_to, current_thread_affinity, AffinityChange,
     BindError, ThreadAffinity,

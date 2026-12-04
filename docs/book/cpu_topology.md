@@ -123,9 +123,8 @@ reports the present affinity. Windows calls `SetThreadGroupAffinity`, narrowing
 the request to the active processors of its group first, so one call binds the
 processors of one group; Linux calls `sched_setaffinity` with a 4 KiB bitmap
 covering the crate's 32 768-processor bound. None of these allocate or panic.
-The whole binding surface (the three calls above, `AffinityChange`,
-`ThreadAffinity` and `BindError`) is compiled only with the `std` feature, which
-is on by default.
+The binding calls, `AffinityChange`, `ThreadAffinity` and `BindError` are
+available with default features disabled.
 
 There is no guard. A caller restores with
 `bind_current_thread_to(change.previous())`, which replaces whatever was set in

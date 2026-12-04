@@ -36,7 +36,6 @@ pub use law::{
 pub use query::{
     current_numa_node, current_processor, refresh_current_numa_node, try_current_numa_node,
 };
-#[cfg(feature = "std")]
 pub use topology::{
     bind_current_thread, bind_current_thread_to, current_thread_affinity, AffinityChange,
     BindError, ThreadAffinity,
