@@ -34,7 +34,8 @@ pub use law::{
     WorkerId,
 };
 pub use query::{
-    current_numa_node, current_processor, refresh_current_numa_node, try_current_numa_node,
+    current_numa_node, current_processor, query_memory_residency, refresh_current_numa_node,
+    try_current_numa_node, MemoryResidency,
 };
 pub use topology::{
     bind_current_thread, bind_current_thread_to, current_thread_affinity, AffinityChange,
