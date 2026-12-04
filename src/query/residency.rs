@@ -125,12 +125,12 @@ fn query_os(start: usize, size: usize, expected: NumaNodeId) -> MemoryResidency 
         let status = unsafe {
             libc::syscall(
                 libc::SYS_move_pages,
-                0 as libc::c_int,
+                0_i32,
                 len as libc::c_ulong,
                 pages.as_ptr(),
                 core::ptr::null::<libc::c_int>(),
                 statuses.as_mut_ptr(),
-                0 as libc::c_int,
+                0_i32,
             )
         };
         if status != 0 {
@@ -244,10 +244,22 @@ mod tests {
 
     #[test]
     fn query_respects_empty_and_invalid_ranges() {
-        assert_eq!(query_memory_residency(core::ptr::null(), 0, NumaNodeId::ZERO), Local);
-        assert_eq!(query_memory_residency(core::ptr::null(), 1, NumaNodeId::ZERO), Unknown);
-        assert_eq!(query_memory_residency((usize::MAX - 7) as *const u8, 16, NumaNodeId::ZERO), Unknown);
-        assert_eq!(query_memory_residency(1 as *const u8, 1, NumaNodeId::INVALID), Unknown);
+        assert_eq!(
+            query_memory_residency(core::ptr::null(), 0, NumaNodeId::ZERO),
+            Local
+        );
+        assert_eq!(
+            query_memory_residency(core::ptr::null(), 1, NumaNodeId::ZERO),
+            Unknown
+        );
+        assert_eq!(
+            query_memory_residency((usize::MAX - 7) as *const u8, 16, NumaNodeId::ZERO),
+            Unknown
+        );
+        assert_eq!(
+            query_memory_residency(1 as *const u8, 1, NumaNodeId::INVALID),
+            Unknown
+        );
     }
 
     #[test]
@@ -281,7 +293,10 @@ mod tests {
         for left in [Local, Remote, Unknown, Unsupported] {
             for right in [Local, Remote, Unknown, Unsupported] {
                 assert_eq!(combine(left, right), combine(right, left));
-                assert_eq!(combine(left, right).is_verified_local(), left == Local && right == Local);
+                assert_eq!(
+                    combine(left, right).is_verified_local(),
+                    left == Local && right == Local
+                );
             }
         }
         assert_eq!(combine(Unknown, Remote), Remote);
@@ -291,6 +306,9 @@ mod tests {
     #[test]
     fn absent_backend_is_explicit() {
         let data = [0_u8; 1];
-        assert_eq!(query_memory_residency(data.as_ptr(), data.len(), NumaNodeId::ZERO), Unsupported);
+        assert_eq!(
+            query_memory_residency(data.as_ptr(), data.len(), NumaNodeId::ZERO),
+            Unsupported
+        );
     }
 }
