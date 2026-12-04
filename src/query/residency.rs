@@ -216,8 +216,9 @@ fn query_os(start: usize, size: usize, expected: NumaNodeId) -> MemoryResidency 
         };
         // SAFETY: the process pseudo-handle is valid, and entries contains len
         // initialized ABI-compatible records. The OS writes their attributes.
-        let status =
-            unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), entries.as_mut_ptr().cast(), bytes) };
+        let status = unsafe {
+            K32QueryWorkingSetEx(GetCurrentProcess(), entries.as_mut_ptr().cast(), bytes)
+        };
         if status == 0 {
             return MemoryResidency::Unknown;
         }
@@ -346,7 +347,10 @@ mod tests {
         // SAFETY: the mapping is live and writable for two pages.
         unsafe { bytes.write_volatile(1) };
         let first = query_memory_residency(bytes, page, node);
-        assert!(matches!(first, Local | Remote), "native query was unavailable");
+        assert!(
+            matches!(first, Local | Remote),
+            "native query was unavailable"
+        );
         assert_ne!(query_memory_residency(bytes, size, node), Local);
         // SAFETY: this address is the first byte of the second mapped page.
         unsafe { bytes.add(page).write_volatile(1) };
