@@ -101,7 +101,7 @@ jobs:
       # Exercise native affinity and locality with the std feature disabled.
       - name: cargo nextest (affinity and query, no default features)
         if: runner.os != 'macOS'
-        run: cargo nextest run --locked --no-default-features -E 'test(/query::tests::|cpu::binding::tests::/)'
+        run: cargo nextest run --locked --no-default-features -E 'test(/query::tests::|query::residency::tests::|cpu::binding::tests::/)'
 
       - name: cargo test --doc (binding, no default features)
         shell: bash
