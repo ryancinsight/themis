@@ -1,17 +1,22 @@
 # Changelog
 
-## 0.11.6 — Unreleased
+## Unreleased
 
 ### Added
 
-- Expose the thread-affinity primitives with default features disabled. The
-  native backends and restoration tokens remain allocation-free.
 - **`EfficiencyTier`.** `CpuEfficiencyView::tier` and `processor_tier` name a
   class as performance (highest of several), efficiency (rank 0 of several),
   intermediate (between) or uniform (the only class of a homogeneous host);
   `Display` prints those words. A class above the highest represented one has
   no tier. Consumers no longer re-derive the ranking from `rank()` and
   `class_count()`.
+
+## 0.11.6 — Unreleased
+
+### Added
+
+- Expose the thread-affinity primitives with default features disabled. The
+  native backends and restoration tokens remain allocation-free.
 
 ## 0.11.5 — 2026-11-05
 
