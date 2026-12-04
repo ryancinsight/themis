@@ -302,6 +302,104 @@ mod tests {
         assert_eq!(combine(Unknown, Remote), Remote);
     }
 
+    // These tests require permission to query real native residency. Keep them
+    // separate from the deterministic decoder tests so restricted hosts cannot
+    // be mistaken for a qualified backend.
+    #[cfg(all(target_os = "linux", not(miri)))]
+    #[test]
+    #[ignore = "requires a host permitting move_pages residency queries"]
+    fn native_linux_first_touch() {
+        use core::ffi::c_void;
+
+        struct Mapping {
+            address: *mut c_void,
+            size: usize,
+        }
+        impl Drop for Mapping {
+            fn drop(&mut self) {
+                // SAFETY: this guard owns the mapped address and length.
+                unsafe { libc::munmap(self.address, self.size) };
+            }
+        }
+
+        // SAFETY: sysconf has no pointer arguments or caller preconditions.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .expect("native page size");
+        assert!(page > 0);
+        let size = page * 2;
+        // SAFETY: anonymous private mapping, with no file or fixed address.
+        let address = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(address, libc::MAP_FAILED);
+        let mapping = Mapping { address, size };
+        let bytes = mapping.address.cast::<u8>();
+        let node = crate::try_current_numa_node().expect("native thread node");
+        assert_eq!(query_memory_residency(bytes, size, node), Unknown);
+        // SAFETY: the mapping is live and writable for two pages.
+        unsafe { bytes.write_volatile(1) };
+        let first = query_memory_residency(bytes, page, node);
+        assert!(matches!(first, Local | Remote), "native query was unavailable");
+        assert_ne!(query_memory_residency(bytes, size, node), Local);
+        // SAFETY: this address is the first byte of the second mapped page.
+        unsafe { bytes.add(page).write_volatile(1) };
+        assert!(matches!(
+            query_memory_residency(bytes, size, node),
+            Local | Remote
+        ));
+    }
+
+    #[cfg(all(windows, not(miri)))]
+    #[test]
+    #[ignore = "requires a native Windows working-set query"]
+    fn native_windows_commit_and_touch() {
+        use core::ffi::c_void;
+
+        extern "system" {
+            fn VirtualAlloc(
+                address: *mut c_void,
+                size: usize,
+                allocation_type: u32,
+                protect: u32,
+            ) -> *mut c_void;
+            fn VirtualFree(address: *mut c_void, size: usize, free_type: u32) -> i32;
+        }
+
+        struct Reservation(*mut c_void);
+        impl Drop for Reservation {
+            fn drop(&mut self) {
+                // SAFETY: the guard owns the original reservation.
+                unsafe { VirtualFree(self.0, 0, 0x8000) };
+            }
+        }
+
+        // MEM_RESERVE and PAGE_READWRITE; no committed storage yet.
+        // SAFETY: null address asks the OS to select a reservation.
+        let address = unsafe { VirtualAlloc(core::ptr::null_mut(), 1, 0x2000, 0x04) };
+        assert!(!address.is_null());
+        let reservation = Reservation(address);
+        let bytes = reservation.0.cast::<u8>();
+        let node = crate::try_current_numa_node().expect("native thread node");
+        assert_eq!(query_memory_residency(bytes, 1, node), Unknown);
+        // MEM_COMMIT in the existing reservation.
+        // SAFETY: address identifies the owned reservation, and size fits.
+        let committed = unsafe { VirtualAlloc(reservation.0, 1, 0x1000, 0x04) };
+        assert_eq!(committed, reservation.0);
+        // SAFETY: the first byte is committed and writable.
+        unsafe { bytes.write_volatile(1) };
+        assert!(matches!(
+            query_memory_residency(bytes, 1, node),
+            Local | Remote
+        ));
+    }
+
     #[cfg(not(all(not(miri), any(target_os = "linux", windows))))]
     #[test]
     fn absent_backend_is_explicit() {
