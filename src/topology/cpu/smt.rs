@@ -19,19 +19,20 @@ use crate::topology::MAX_PROCESSOR_ID;
 /// `None` means the platform reported nothing usable, or reported a table that
 /// does not cover exactly `0..logical_processors`. A host without SMT is a
 /// present table with one processor per core, not absence.
-pub(crate) fn detect_core_ids(logical_processors: usize) -> Option<Box<[CoreId]>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::detect(logical_processors)
-    }
+#[cfg(target_os = "linux")]
+pub(crate) fn detect_core_ids_from(
+    cpu_root: &std::path::Path,
+    logical_processors: usize,
+) -> Option<Box<[CoreId]>> {
+    linux::detect_from(cpu_root, logical_processors)
+}
 
-    #[cfg(windows)]
-    {
-        cores_from_processor_records(
-            &super::efficiency::windows::core_records()?,
-            logical_processors,
-        )
-    }
+#[cfg(windows)]
+pub(crate) fn detect_core_ids(logical_processors: usize) -> Option<Box<[CoreId]>> {
+    cores_from_processor_records(
+        &super::efficiency::windows::core_records()?,
+        logical_processors,
+    )
 }
 
 /// Assembles Windows `RelationProcessorCore` records into a core table.
@@ -131,18 +132,17 @@ mod linux {
     use super::{cores_from_sibling_lists, MAX_PROCESSOR_ID};
     use crate::topology::types::CoreId;
     use std::fs;
+    use std::path::Path;
 
-    const CPU_ROOT: &str = "/sys/devices/system/cpu";
-
-    pub(super) fn detect(logical_processors: usize) -> Option<Box<[CoreId]>> {
+    pub(super) fn detect_from(cpu_root: &Path, logical_processors: usize) -> Option<Box<[CoreId]>> {
         if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
             return None;
         }
         let lists: Vec<Option<String>> = (0..logical_processors)
             .map(|processor| {
-                fs::read_to_string(format!(
-                    "{CPU_ROOT}/cpu{processor}/topology/thread_siblings_list"
-                ))
+                fs::read_to_string(
+                    cpu_root.join(format!("cpu{processor}/topology/thread_siblings_list")),
+                )
                 .ok()
             })
             .collect();

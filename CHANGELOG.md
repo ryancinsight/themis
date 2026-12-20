@@ -11,6 +11,16 @@
   no tier. Consumers no longer re-derive the ranking from `rank()` and
   `class_count()`.
 
+### Fixed
+
+- **#167**: Windows `parse_cache_record` now treats `CACHE_RELATIONSHIP`
+  `GroupCount == 0` (pre-Windows 11 / Server 2022 build 20348 layout) as a
+  single `GroupMask` at offset 40, matching hwloc.
+- **#166**: Linux `CpuTopology::detect` now sizes `logical_processors` and its
+  per-processor-id tables from sysfs `possible` / `present` (and NUMA cpulist
+  max id + 1), matching Windows and remaining correct under `taskset`/cgroup
+  affinity and quota limits.
+
 ## 0.11.6 — Unreleased
 
 ### Added
