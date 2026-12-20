@@ -33,19 +33,19 @@ use crate::topology::MAX_PROCESSOR_ID;
 ///
 /// This function is compiled only on a target with a backend, so there is no
 /// third branch here; a target with neither never reaches this call.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "linux")]
+pub(crate) fn detect_efficiency_classes_from(
+    cpu_root: &std::path::Path,
+    logical_processors: usize,
+) -> Option<Box<[EfficiencyClass]>> {
+    linux::detect_from(cpu_root, logical_processors)
+}
+
+#[cfg(windows)]
 pub(crate) fn detect_efficiency_classes(
     logical_processors: usize,
 ) -> Option<Box<[EfficiencyClass]>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::detect(logical_processors)
-    }
-
-    #[cfg(windows)]
-    {
-        windows::detect(logical_processors)
-    }
+    windows::detect(logical_processors)
 }
 
 /// Ranks raw per-processor capability values into a class table.

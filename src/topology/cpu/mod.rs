@@ -26,14 +26,14 @@ pub use binding::{
     bind_current_thread, bind_current_thread_to, current_thread_affinity, AffinityChange,
     BindError, ThreadAffinity,
 };
-#[cfg(all(feature = "std", any(windows, target_os = "linux")))]
+#[cfg(all(feature = "std", windows))]
 pub(crate) use cache::detect_cache_levels;
 #[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
 pub(crate) use cpulist::parse_cpu_list;
-#[cfg(all(feature = "std", any(windows, target_os = "linux")))]
+#[cfg(all(feature = "std", windows))]
 pub(crate) use efficiency::detect_efficiency_classes;
 pub use efficiency_view::{CpuEfficiencyView, EfficiencyTier};
-#[cfg(all(feature = "std", any(windows, target_os = "linux")))]
+#[cfg(all(feature = "std", windows))]
 pub(crate) use smt::detect_core_ids;
 pub use smt_view::CpuSmtView;
 pub use tables::{build_adjacent_nodes, build_node_to_index};

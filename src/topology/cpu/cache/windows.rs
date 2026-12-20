@@ -3,8 +3,10 @@
 use crate::topology::types::CacheLevel;
 use crate::topology::MAX_PROCESSOR_ID;
 use core::mem::size_of;
+#[cfg(windows)]
 use std::ffi::c_void;
 
+#[cfg(windows)]
 const RELATION_CACHE: u32 = 2;
 const RECORD_HEADER_BYTES: usize = 8;
 /// `PROCESSOR_CACHE_TYPE` offset within a `SYSTEM_LOGICAL_PROCESSOR_
@@ -21,12 +23,14 @@ const CACHE_PREFIX_BYTES: usize = 32;
 const GROUP_AFFINITY_BYTES: usize = 16;
 const GROUP_MASK_OFFSET: usize = RECORD_HEADER_BYTES + CACHE_PREFIX_BYTES;
 const MAX_GROUPS: usize = 64;
+#[cfg(windows)]
 const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 
 // SAFETY: the declarations match the Win32 signatures for these entry points
 // (`GetLogicalProcessorInformationEx`, `winnt.h`): `u32` relationship code,
 // caller-provided output buffer, in/out length pointer, `BOOL` result. A
 // mismatched signature here would corrupt the stack at every call site.
+#[cfg(windows)]
 extern "system" {
     fn GetLogicalProcessorInformationEx(
         relationship_type: u32,
@@ -35,6 +39,7 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
     let mut returned_length = 0u32;
     // SAFETY: The null buffer and valid output length pointer request the
@@ -72,6 +77,7 @@ pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
     parse_records(bytes)
 }
 
+#[cfg(windows)]
 fn parse_records(bytes: &[u8]) -> Option<Box<[CacheLevel]>> {
     let mut offset = 0usize;
     let mut levels = Vec::with_capacity(8);
@@ -134,8 +140,15 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
         return None;
     }
     let line_size = usize::from(u16::from_ne_bytes(field::<2>(record, 10)?));
-    let group_count = usize::from(u16::from_ne_bytes(field::<2>(record, 38)?));
-    if !(1..=MAX_GROUPS).contains(&group_count) {
+    let raw_group_count = usize::from(u16::from_ne_bytes(field::<2>(record, 38)?));
+    // Pre-Windows 11 / Server 2022 (build 20348) kernels leave offset 38 inside
+    // Reserved[20] as 0 and populate one GroupMask at offset 40 (matching hwloc).
+    let group_count = if raw_group_count == 0 {
+        1
+    } else {
+        raw_group_count
+    };
+    if group_count > MAX_GROUPS {
         return None;
     }
 
@@ -246,5 +259,24 @@ mod tests {
             .collect();
         assert_eq!(reported.len(), 1, "only the data cache survives");
         assert_eq!(reported[0].size_bytes, 49152);
+    }
+
+    #[test]
+    fn pre_20348_zero_group_count_reads_single_mask() {
+        let mut record = cache_record(3, 33_554_432, 64, super::CACHE_UNIFIED);
+        record[38..40].copy_from_slice(&0u16.to_ne_bytes()); // Reserved[20] on Win10/Server 2019
+        record[GROUP_MASK_OFFSET..GROUP_MASK_OFFSET + 8].copy_from_slice(&0xFFu64.to_ne_bytes());
+        let level = parse_cache_record(&record).expect("pre-20348 single-mask layout succeeds");
+        assert_eq!(level.level, 3);
+        assert_eq!(level.size_bytes, 33_554_432);
+        assert_eq!(&*level.shared_processors, &[0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn oversized_group_count_is_rejected() {
+        let mut record = cache_record(3, 33_554_432, 64, super::CACHE_UNIFIED);
+        let too_many = u16::try_from(super::MAX_GROUPS + 1).expect("fits in u16");
+        record[38..40].copy_from_slice(&too_many.to_ne_bytes());
+        assert!(parse_cache_record(&record).is_none());
     }
 }
