@@ -103,3 +103,18 @@ fn a_rejected_record_does_not_erase_an_independent_valid_cache() {
         Some(vec![expected_cache(&[4, 5])].into_boxed_slice())
     );
 }
+
+#[test]
+fn a_cache_already_reported_by_a_sharing_processor_is_not_read_again() {
+    let fixture = CacheFixture::new();
+    fixture.cache(0, 3, "0-1\n");
+    fixture.cache(1, 3, "0-1\n");
+    // Without its size this record is rejected when it is read by itself.
+    fs::remove_file(fixture.root.join("cpu1/cache/index3/size")).expect("remove cache size");
+    // A processor outside the recorded list still reports its own cache.
+    fixture.cache(2, 3, "2-3\n");
+    assert_eq!(
+        detect(&fixture.root),
+        Some(vec![expected_cache(&[0, 1]), expected_cache(&[2, 3])].into_boxed_slice())
+    );
+}

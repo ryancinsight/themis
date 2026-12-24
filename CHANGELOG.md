@@ -11,6 +11,13 @@
   no tier. Consumers no longer re-derive the ranking from `rank()` and
   `class_count()`.
 
+### Changed
+
+- Linux cache discovery reads a shared cache once instead of once per sharing
+  processor. On a 128-thread layout (SMT pairs, one last-level cache per 16
+  threads) `CpuTopology::detect` makes 1453 `openat` calls instead of
+  2701.
+
 ### Fixed
 
 - **#167**: Windows `parse_cache_record` now treats `CACHE_RELATIONSHIP`

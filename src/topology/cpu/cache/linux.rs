@@ -22,7 +22,7 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
     cpu_paths.sort_unstable_by_key(|(processor, _)| *processor);
 
     let mut levels = Vec::with_capacity(8);
-    for (_, cpu_path) in cpu_paths {
+    for (processor, cpu_path) in cpu_paths {
         let cache_path = cpu_path.join("cache");
         let Ok(indices) = fs::read_dir(cache_path) else {
             continue;
@@ -41,6 +41,9 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             let Some(level) = read_level(&index_path) else {
                 continue;
             };
+            if records_cache_of(&levels, level, processor) {
+                continue;
+            }
             let Some(size_bytes) = read_cache_size(&index_path) else {
                 continue;
             };
@@ -70,6 +73,20 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
     }
 
     (!levels.is_empty()).then(|| levels.into_boxed_slice())
+}
+
+/// Whether `levels` already holds the cache `processor` uses at `level`.
+///
+/// Every processor sharing a cache repeats its whole record under its own
+/// directory. A core has one data-holding cache per level, so a recorded one
+/// that names `processor` is that record, and the rest of its files need not be
+/// read. Sharing lists are ascending ([`parse_cpu_set`]).
+fn records_cache_of(levels: &[CacheLevel], level: u32, processor: usize) -> bool {
+    u32::try_from(processor).is_ok_and(|processor| {
+        levels.iter().any(|recorded| {
+            recorded.level == level && recorded.shared_processors.binary_search(&processor).is_ok()
+        })
+    })
 }
 
 fn read_level(index_path: &Path) -> Option<u32> {
