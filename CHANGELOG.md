@@ -16,7 +16,9 @@
 - Linux cache discovery reads a shared cache once instead of once per sharing
   processor. On a 128-thread layout (SMT pairs, one last-level cache per 16
   threads) `CpuTopology::detect` makes 1453 `openat` calls instead of
-  2701.
+  2701. Only the first of several caches at one level and type of a processor
+  is kept, as sysfs lists them: hosts whose processors disagree on a shared
+  set, or list two untyped caches at one level, now report one record.
 
 ### Fixed
 
