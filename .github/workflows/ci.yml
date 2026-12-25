@@ -101,7 +101,15 @@ jobs:
       # Exercise native affinity and locality with the std feature disabled.
       - name: cargo nextest (affinity and query, no default features)
         if: runner.os != 'macOS'
-        run: cargo nextest run --locked --no-default-features -E 'test(/query::tests::|cpu::binding::tests::/)'
+        run: cargo nextest run --locked --no-default-features -E 'test(/query::tests::|query::residency::tests::|cpu::binding::tests::/)'
+
+      - name: Native Linux first-touch residency
+        if: runner.os == 'Linux'
+        run: cargo test --locked --no-default-features --lib query::residency::tests::native_linux_first_touch -- --ignored --exact
+
+      - name: Native Windows committed-page residency
+        if: runner.os == 'Windows'
+        run: cargo test --locked --no-default-features --lib query::residency::tests::native_windows_commit_and_touch -- --ignored --exact
 
       - name: cargo test --doc (binding, no default features)
         shell: bash
