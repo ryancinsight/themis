@@ -98,10 +98,11 @@ impl<'brand> NumaNodePlacement<'brand> {
     /// before partitioning rather than relying on it being primed by luck.
     /// See `melinoe::sync::register_parallel_executor`.
     #[cfg(feature = "std")]
+    #[inline]
     pub fn partition_for_each_mut_with<T, F>(
         &mut self,
         slice: &mut NumaPinnedSlice<'brand, T>,
-        plan: melinoe::sync::PartitionPlan,
+        plan: impl melinoe::sync::PartitionPolicy,
         f: F,
     ) -> Option<()>
     where
@@ -115,6 +116,88 @@ impl<'brand> NumaNodePlacement<'brand> {
             f(start, shard.as_mut_slice());
         });
         Some(())
+    }
+
+    /// Map disjoint portions of a matching, uniquely owned pinned slice
+    /// through Melinoe's parallel partition driver, returning per-shard results
+    /// in partition order.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_map_mut_with<T, R, F>(
+        &mut self,
+        slice: &mut NumaPinnedSlice<'brand, T>,
+        plan: impl melinoe::sync::PartitionPolicy,
+        f: F,
+    ) -> Option<std::vec::Vec<R>>
+    where
+        T: Send,
+        R: Send,
+        F: Fn(usize, &mut [T]) -> R + Sync,
+    {
+        if self.node_id != slice.node_id() {
+            return None;
+        }
+        Some(melinoe::sync::partition_map_with(
+            slice.cells_mut(),
+            plan,
+            |start, mut shard| f(start, shard.as_mut_slice()),
+        ))
+    }
+
+    /// Mutate disjoint portions of a matching, uniquely owned pinned slice
+    /// directly on the statically known [`ParallelExecutor`](melinoe::sync::ParallelExecutor)
+    /// `E`, bypassing global executor lookup.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_for_each_mut_on<E, T, F>(
+        &mut self,
+        slice: &mut NumaPinnedSlice<'brand, T>,
+        plan: impl melinoe::sync::PartitionPolicy,
+        f: F,
+    ) -> Option<()>
+    where
+        E: melinoe::sync::ParallelExecutor,
+        T: Send,
+        F: Fn(usize, &mut [T]) + Sync,
+    {
+        if self.node_id != slice.node_id() {
+            return None;
+        }
+        melinoe::sync::partition_for_each_on::<E, _, _>(
+            slice.cells_mut(),
+            plan,
+            |start, mut shard| {
+                f(start, shard.as_mut_slice());
+            },
+        );
+        Some(())
+    }
+
+    /// Map disjoint portions of a matching, uniquely owned pinned slice
+    /// directly on the statically known [`ParallelExecutor`](melinoe::sync::ParallelExecutor)
+    /// `E`, returning per-shard results in partition order.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_map_mut_on<E, T, R, F>(
+        &mut self,
+        slice: &mut NumaPinnedSlice<'brand, T>,
+        plan: impl melinoe::sync::PartitionPolicy,
+        f: F,
+    ) -> Option<std::vec::Vec<R>>
+    where
+        E: melinoe::sync::ParallelExecutor,
+        T: Send,
+        R: Send,
+        F: Fn(usize, &mut [T]) -> R + Sync,
+    {
+        if self.node_id != slice.node_id() {
+            return None;
+        }
+        Some(melinoe::sync::partition_map_on::<E, _, _, _>(
+            slice.cells_mut(),
+            plan,
+            |start, mut shard| f(start, shard.as_mut_slice()),
+        ))
     }
 }
 
@@ -179,10 +262,11 @@ impl<'brand, const NODE_ID: u32> ConstNumaNodePlacement<'brand, NODE_ID> {
     /// serial work for small regions. Initialize the scheduler before
     /// partitioning rather than relying on registration having happened.
     #[cfg(feature = "std")]
+    #[inline]
     pub fn partition_for_each_mut_with<T, F>(
         &mut self,
         slice: &mut ConstNumaPinnedSlice<'brand, NODE_ID, T>,
-        plan: melinoe::sync::PartitionPlan,
+        plan: impl melinoe::sync::PartitionPolicy,
         f: F,
     ) where
         T: Send,
@@ -191,5 +275,75 @@ impl<'brand, const NODE_ID: u32> ConstNumaNodePlacement<'brand, NODE_ID> {
         melinoe::sync::partition_for_each_with(slice.cells_mut(), plan, |start, mut shard| {
             f(start, shard.as_mut_slice());
         });
+    }
+
+    /// Map disjoint portions of a statically matching, uniquely owned pinned
+    /// slice through Melinoe's parallel partition driver, returning per-shard
+    /// results in partition order.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_map_mut_with<T, R, F>(
+        &mut self,
+        slice: &mut ConstNumaPinnedSlice<'brand, NODE_ID, T>,
+        plan: impl melinoe::sync::PartitionPolicy,
+        f: F,
+    ) -> std::vec::Vec<R>
+    where
+        T: Send,
+        R: Send,
+        F: Fn(usize, &mut [T]) -> R + Sync,
+    {
+        melinoe::sync::partition_map_with(slice.cells_mut(), plan, |start, mut shard| {
+            f(start, shard.as_mut_slice())
+        })
+    }
+
+    /// Mutate disjoint portions of a statically matching, uniquely owned pinned
+    /// slice directly on the statically known
+    /// [`ParallelExecutor`](melinoe::sync::ParallelExecutor) `E`.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_for_each_mut_on<E, T, F>(
+        &mut self,
+        slice: &mut ConstNumaPinnedSlice<'brand, NODE_ID, T>,
+        plan: impl melinoe::sync::PartitionPolicy,
+        f: F,
+    ) where
+        E: melinoe::sync::ParallelExecutor,
+        T: Send,
+        F: Fn(usize, &mut [T]) + Sync,
+    {
+        melinoe::sync::partition_for_each_on::<E, _, _>(
+            slice.cells_mut(),
+            plan,
+            |start, mut shard| {
+                f(start, shard.as_mut_slice());
+            },
+        );
+    }
+
+    /// Map disjoint portions of a statically matching, uniquely owned pinned
+    /// slice directly on the statically known
+    /// [`ParallelExecutor`](melinoe::sync::ParallelExecutor) `E`, returning
+    /// per-shard results in partition order.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_map_mut_on<E, T, R, F>(
+        &mut self,
+        slice: &mut ConstNumaPinnedSlice<'brand, NODE_ID, T>,
+        plan: impl melinoe::sync::PartitionPolicy,
+        f: F,
+    ) -> std::vec::Vec<R>
+    where
+        E: melinoe::sync::ParallelExecutor,
+        T: Send,
+        R: Send,
+        F: Fn(usize, &mut [T]) -> R + Sync,
+    {
+        melinoe::sync::partition_map_on::<E, _, _, _>(
+            slice.cells_mut(),
+            plan,
+            |start, mut shard| f(start, shard.as_mut_slice()),
+        )
     }
 }
