@@ -14,13 +14,7 @@ melinoe::thread_cached! {
 pub fn current_numa_node() -> NumaNodeId {
     #[cfg(feature = "std")]
     {
-        if let Some(node) = cached_node::get() {
-            node
-        } else {
-            let node = query_numa_node_or_default();
-            cached_node::set(node);
-            node
-        }
+        cached_node::get_or_init(query_numa_node_or_default)
     }
 
     #[cfg(not(feature = "std"))]

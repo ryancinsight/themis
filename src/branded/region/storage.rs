@@ -186,7 +186,7 @@ impl<'brand, T> PinnedStorage<NumaNodeId, Box<[MelinoeCell<'brand, T>]>> {
     pub fn new(node_id: NumaNodeId, values: Vec<T>) -> Self {
         Self {
             tag: node_id,
-            storage: BrandedVec::from_iter(values).into_boxed_cells(),
+            storage: BrandedVec::from(values).into_boxed_cells(),
         }
     }
 
@@ -223,7 +223,7 @@ impl<'brand, const NODE_ID: u32, T>
     pub fn new(values: Vec<T>) -> Self {
         Self {
             tag: ConstNodeTag,
-            storage: BrandedVec::from_iter(values).into_boxed_cells(),
+            storage: BrandedVec::from(values).into_boxed_cells(),
         }
     }
 
