@@ -8,7 +8,7 @@ use super::super::{
     build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
     logical_processor_count, parse_cpu_list, CpuTopology,
 };
-use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+use crate::law::{MemoryTier, NumaNodeId, Provenance, TopologyEpoch};
 use crate::topology::types::NumaNode;
 use crate::topology::{MAX_NUMA_NODE_IDS, MAX_PROCESSOR_ID};
 use std::fs;
@@ -66,6 +66,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     }
 
     let mut numa_nodes = Vec::with_capacity(node_ids.len());
+    let mut distance_provenance = Vec::with_capacity(node_ids.len());
     let mut processor_node_pairs = Vec::new();
 
     for (from_index, node_id_raw) in node_ids.iter().enumerate() {
@@ -80,16 +81,27 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         }
 
         let distance_path = nodes_path.join(format!("node{node_id_raw}/distance"));
-        let distances = fs::read_to_string(distance_path).map_or_else(
-            |_| build_default_distance_row(node_ids.len(), from_index).into_vec(),
+        // The read's success is the row's provenance: a row the platform
+        // reported is `Measured`; the synthetic matrix that replaces an
+        // unreadable row is `Defaulted`. The two are indistinguishable in
+        // the row itself, so the grade is recorded alongside it.
+        let (distances, row_provenance) = fs::read_to_string(distance_path).map_or_else(
+            |_| {
+                (
+                    build_default_distance_row(node_ids.len(), from_index).into_vec(),
+                    Provenance::Defaulted,
+                )
+            },
             |value| {
-                value
+                let row = value
                     .split_whitespace()
                     .filter_map(|part| part.parse::<u32>().ok())
                     .take(MAX_NUMA_NODE_IDS)
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (row, Provenance::Measured)
             },
         );
+        distance_provenance.push(row_provenance);
 
         numa_nodes.push(NumaNode {
             id: node_id,
@@ -106,6 +118,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     CpuTopology {
         epoch: TopologyEpoch::INITIAL,
         numa_nodes: numa_nodes.into_boxed_slice(),
+        distance_provenance: distance_provenance.into_boxed_slice(),
         node_to_index,
         processor_to_node,
         adjacent_nodes,
@@ -119,7 +132,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
 #[cfg(test)]
 mod tests {
     use super::detect_from;
-    use crate::law::NumaNodeId;
+    use crate::law::{NumaNodeId, Provenance};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -156,6 +169,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn distance_rows_grade_by_whether_sysfs_reported_them() {
+        // Both nodes report a cpulist; only node 0 reports a distance
+        // row. The reported row grades `Measured`, the synthetic row
+        // that replaces node 1's missing file grades `Defaulted`, and
+        // the values are the same numbers `distance` returns.
+        let fixture = TempSysfs::new("gradeddist");
+        fixture.write("cpu/possible", "0-3\n");
+        fixture.write("node/node0/cpulist", "0-1\n");
+        fixture.write("node/node0/distance", "10 21\n");
+        fixture.write("node/node1/cpulist", "2-3\n");
+
+        let topology = detect_from(fixture.path());
+        let reported = topology.graded_distance(NumaNodeId::ZERO, NumaNodeId::new(1));
+        assert_eq!(*reported.value(), 21);
+        assert_eq!(reported.grade(), Provenance::Measured);
+        let synthetic = topology.graded_distance(NumaNodeId::new(1), NumaNodeId::ZERO);
+        assert_eq!(*synthetic.value(), 20);
+        assert_eq!(synthetic.grade(), Provenance::Defaulted);
     }
 
     #[test]

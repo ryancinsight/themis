@@ -6,7 +6,7 @@ mod views;
 
 use themis::{
     build_default_distance_row, build_node_to_index, build_processor_to_node, CpuTopology,
-    EfficiencyClass, MemoryTier, NumaNode, NumaNodeId, TopologyEpoch,
+    EfficiencyClass, MemoryTier, NumaNode, NumaNodeId, Provenance, TopologyEpoch,
 };
 #[cfg(windows)]
 use themis::{ProcessorAffinityGroups, ProcessorGroupAffinity};
@@ -293,3 +293,109 @@ fn duplicate_node_ids_panics_on_construction() {
 
 // ── Property / differential coverage for the table builders ──
 //
+
+// ── Graded distance: the value is `distance`'s, the grade is new ──
+
+fn two_node_topology() -> CpuTopology {
+    let nodes = vec![
+        NumaNode {
+            id: NumaNodeId::new(0),
+            processors: vec![0].into_boxed_slice(),
+            distances: vec![LOCAL_DISTANCE, 31].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+        NumaNode {
+            id: NumaNodeId::new(1),
+            processors: vec![1].into_boxed_slice(),
+            distances: vec![31, LOCAL_DISTANCE].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+    ];
+    let processor_to_node =
+        build_processor_to_node(2, &[(0, NumaNodeId::ZERO), (1, NumaNodeId::new(1))]);
+    CpuTopology::new_for_test(
+        TopologyEpoch::INITIAL,
+        nodes.into_boxed_slice(),
+        processor_to_node,
+        2,
+        None,
+    )
+}
+
+#[test]
+fn graded_distance_grades_fixture_rows_as_asserted() {
+    let topology = two_node_topology();
+    let graded = topology.graded_distance(NumaNodeId::ZERO, NumaNodeId::new(1));
+    assert_eq!(*graded.value(), 31);
+    assert_eq!(graded.grade(), Provenance::Asserted);
+    assert_eq!(
+        topology.try_distance(NumaNodeId::ZERO, NumaNodeId::new(1)),
+        Some(31)
+    );
+    // A consumer may gate on the grade: a fixture row is not a measurement.
+    assert_eq!(graded.require(Provenance::Measured), None);
+}
+
+#[test]
+fn graded_distance_never_grades_a_ghost_node_as_measured() {
+    let topology = two_node_topology();
+    let ghost = NumaNodeId::new(9);
+    // Two references to the same nonexistent node read as local through
+    // `distance`; the grade says the number is the default convention.
+    let graded = topology.graded_distance(ghost, ghost);
+    assert_eq!(*graded.value(), LOCAL_DISTANCE);
+    assert_eq!(graded.grade(), Provenance::Defaulted);
+    assert_ne!(graded.grade(), Provenance::Measured);
+    let graded = topology.graded_distance(NumaNodeId::ZERO, ghost);
+    assert_eq!(*graded.value(), REMOTE_DISTANCE);
+    assert_eq!(graded.grade(), Provenance::Defaulted);
+    // `try_distance` preserves the absence instead.
+    assert_eq!(topology.try_distance(NumaNodeId::ZERO, ghost), None);
+    assert_eq!(topology.try_distance(ghost, ghost), None);
+}
+
+#[test]
+fn graded_distance_grades_a_default_filled_entry_as_defaulted() {
+    // Node 0's row reports only its local entry; the entry for node 1 is
+    // missing, so the default rule fills it — the filled number is the
+    // crate's convention even though the row itself was supplied.
+    let nodes = vec![
+        NumaNode {
+            id: NumaNodeId::new(0),
+            processors: vec![0].into_boxed_slice(),
+            distances: vec![LOCAL_DISTANCE].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+        NumaNode {
+            id: NumaNodeId::new(1),
+            processors: vec![1].into_boxed_slice(),
+            distances: vec![31, LOCAL_DISTANCE].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+    ];
+    let processor_to_node =
+        build_processor_to_node(2, &[(0, NumaNodeId::ZERO), (1, NumaNodeId::new(1))]);
+    let topology = CpuTopology::new_for_test(
+        TopologyEpoch::INITIAL,
+        nodes.into_boxed_slice(),
+        processor_to_node,
+        2,
+        None,
+    );
+
+    let filled = topology.graded_distance(NumaNodeId::ZERO, NumaNodeId::new(1));
+    assert_eq!(*filled.value(), REMOTE_DISTANCE);
+    assert_eq!(filled.grade(), Provenance::Defaulted);
+    // The reported local entry keeps the row's grade.
+    let reported = topology.graded_distance(NumaNodeId::ZERO, NumaNodeId::ZERO);
+    assert_eq!(*reported.value(), LOCAL_DISTANCE);
+    assert_eq!(reported.grade(), Provenance::Asserted);
+}
+
+#[test]
+fn graded_distance_grades_the_single_node_row_as_defaulted() {
+    let topology = CpuTopology::single_node(4);
+    let graded = topology.graded_distance(NumaNodeId::ZERO, NumaNodeId::ZERO);
+    assert_eq!(*graded.value(), LOCAL_DISTANCE);
+    assert_eq!(graded.grade(), Provenance::Defaulted);
+}

@@ -4,6 +4,19 @@
 
 ### Added
 
+- **`Provenance` and `Graded<T>`.** Values can now carry how they were
+  obtained — `Measured`, `Cached`, `Derived`, `Observed`, `Bounded`,
+  `Asserted` or `Defaulted` — with a weakening algebra (`weaken`,
+  `combine`) that never raises a grade and a consumer gate
+  (`require`). Applied where an ungraded accessor merged a platform
+  report with a fallback: `CpuTopology::graded_distance` (with
+  `CpuTopology::try_distance` for unknown-node absence),
+  `effective_parallelism()` (the named width query: affinity at
+  `Measured`, std's derivation at `Derived`, serial at `Defaulted`),
+  and `graded_current_numa_node` / `graded_refresh_current_numa_node`
+  (cache hits at `Cached`, the node-zero fallback at `Defaulted` and
+  no longer cached into an upgrade). All additive; existing signatures
+  and values are unchanged.
 - **`EfficiencyTier`.** `CpuEfficiencyView::tier` and `processor_tier` name a
   class as performance (highest of several), efficiency (rank 0 of several),
   intermediate (between) or uniform (the only class of a homogeneous host);
