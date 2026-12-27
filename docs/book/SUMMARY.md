@@ -20,3 +20,4 @@
 # Part III — The Atlas Stack
 
 - [8. Position in the Stack](stack_position.md)
+- [9. Value Grades](value_grades.md)
