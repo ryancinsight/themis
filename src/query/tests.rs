@@ -3,8 +3,13 @@
 #[cfg(all(any(target_os = "linux", windows), not(miri)))]
 mod pin;
 
-use super::{current_numa_node, refresh_current_numa_node, try_current_numa_node};
-use crate::NumaNodeId;
+#[cfg(feature = "std")]
+use super::graded_refresh_current_numa_node;
+use super::{
+    current_numa_node, effective_parallelism, graded_current_numa_node, refresh_current_numa_node,
+    try_current_numa_node,
+};
+use crate::{current_thread_affinity, NumaNodeId, Provenance};
 
 #[test]
 fn refresh_and_try_report_the_same_os_node() {
@@ -49,6 +54,75 @@ fn placement_node_is_zero_whatever_the_os_reports() {
         );
         assert_eq!(current_numa_node(), NumaNodeId::ZERO);
     });
+}
+
+#[test]
+fn effective_parallelism_matches_the_affinity_width() {
+    let graded = effective_parallelism();
+    assert!(*graded.value() >= 1, "a width is at least one");
+    if let Ok(affinity) = current_thread_affinity() {
+        // The affinity mask was read by this call: measured, and the
+        // width is its length — under a restricted mask (taskset, a
+        // cpuset) this is the restricted width, not the host span.
+        assert_eq!(graded.grade(), Provenance::Measured);
+        assert_eq!(*graded.value(), affinity.len() as usize);
+    }
+}
+
+// The graded node query separates what `current_numa_node` merges: the
+// first call on a thread probes, later calls serve the cache, and the
+// node-zero fallback for an unreported node is graded as the default it
+// is — and is not cached into a later `Cached`.
+#[cfg(feature = "std")]
+#[test]
+fn graded_node_reports_probe_then_cache() {
+    on_pinned_thread(|| {
+        let reported = try_current_numa_node();
+        let first = graded_current_numa_node();
+        assert_eq!(*first.value(), reported.unwrap_or(NumaNodeId::ZERO));
+        if let Some(node) = reported {
+            assert_eq!(first.grade(), Provenance::Measured);
+            assert_eq!(*first.value(), node);
+            let second = graded_current_numa_node();
+            assert_eq!(second.grade(), Provenance::Cached);
+            assert_eq!(second.value(), first.value());
+        } else {
+            assert_eq!(first.grade(), Provenance::Defaulted);
+            assert_eq!(
+                graded_refresh_current_numa_node().grade(),
+                Provenance::Defaulted,
+                "the fallback is re-probed, not served from a cache it filled"
+            );
+        }
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn graded_refresh_never_reports_cached() {
+    on_pinned_thread(|| {
+        let reported = try_current_numa_node();
+        // Fill the cache first: a refresh must still probe, not serve it.
+        let _ = graded_current_numa_node();
+        let refreshed = graded_refresh_current_numa_node();
+        assert_eq!(*refreshed.value(), reported.unwrap_or(NumaNodeId::ZERO));
+        assert_eq!(
+            refreshed.grade(),
+            if reported.is_some() {
+                Provenance::Measured
+            } else {
+                Provenance::Defaulted
+            }
+        );
+    });
+}
+
+#[cfg(not(feature = "std"))]
+#[test]
+fn graded_node_is_defaulted_zero_without_std() {
+    let graded = graded_current_numa_node();
+    assert_eq!(*graded.value(), NumaNodeId::ZERO);
+    assert_eq!(graded.grade(), Provenance::Defaulted);
 }
 
 /// Runs `check` on a fresh thread confined to one processor, so every probe

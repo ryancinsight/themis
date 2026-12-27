@@ -3,7 +3,7 @@
 
 use super::super::types::{CacheLevel, CoreId, EfficiencyClass, NumaNode};
 use super::{build_adjacent_nodes, build_node_to_index, tables, LOCAL_DISTANCE, REMOTE_DISTANCE};
-use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+use crate::law::{Graded, MemoryTier, NumaNodeId, Provenance, TopologyEpoch};
 
 #[cfg(not(feature = "std"))]
 extern crate alloc;
@@ -20,6 +20,13 @@ pub struct CpuTopology {
     /// Snapshot epoch.
     pub(crate) epoch: TopologyEpoch,
     pub(crate) numa_nodes: Box<[NumaNode]>,
+    /// How each node's distance row was obtained, parallel to
+    /// `numa_nodes`: [`Provenance::Measured`] when the platform reported
+    /// the row, [`Provenance::Defaulted`] when the row is the synthetic
+    /// `10`/`20` matrix, [`Provenance::Asserted`] for rows a test
+    /// fixture supplied. [`Self::graded_distance`] reads it; the
+    /// ungraded [`Self::distance`] cannot express it.
+    pub(crate) distance_provenance: Box<[Provenance]>,
     pub(crate) processor_to_node: Box<[NumaNodeId]>,
     pub(crate) node_to_index: Box<[usize]>,
     pub(crate) adjacent_nodes: Box<[NumaNodeId]>,
@@ -66,6 +73,7 @@ impl CpuTopology {
             processor_to_node: vec![node_id; logical_processors].into_boxed_slice(),
             node_to_index: build_node_to_index(&numa_nodes),
             adjacent_nodes: build_adjacent_nodes(&numa_nodes),
+            distance_provenance: Box::new([Provenance::Defaulted]),
             numa_nodes,
             logical_processors,
             cache_levels: None,
@@ -92,8 +100,10 @@ impl CpuTopology {
     ) -> Self {
         let node_to_index = build_node_to_index(&numa_nodes);
         let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
+        let distance_provenance = vec![Provenance::Asserted; numa_nodes.len()].into_boxed_slice();
         Self {
             epoch,
+            distance_provenance,
             numa_nodes,
             processor_to_node,
             node_to_index,
@@ -410,29 +420,83 @@ impl CpuTopology {
     /// `20` (remote) — uniform regardless of true inter-node latency. Consumers
     /// that weight placement by distance must treat a Windows result as a
     /// two-tier local/remote hint, not a measured latency.
+    ///
+    /// This accessor cannot express any of that: a node outside the
+    /// snapshot also resolves to the synthetic matrix. Consumers that
+    /// need the origin use [`Self::graded_distance`]; consumers that
+    /// need absence for unknown nodes use [`Self::try_distance`].
     #[must_use]
     pub fn distance(&self, from: NumaNodeId, to: NumaNodeId) -> u32 {
-        match (self.node_index(from), self.node_index(to)) {
-            (Some(from_index), Some(to_index)) => self.numa_nodes.get(from_index).map_or_else(
-                || tables::default_distance(from_index, to_index),
-                |node| {
-                    let max_node_id = self.node_to_index.len().saturating_sub(1);
-                    tables::distance_from_row(
-                        &node.distances,
-                        max_node_id,
-                        to,
-                        to_index,
-                        from_index,
-                    )
-                },
-            ),
-            _ => {
-                if from == to {
-                    LOCAL_DISTANCE
-                } else {
-                    REMOTE_DISTANCE
-                }
-            }
+        self.graded_distance(from, to).into_value()
+    }
+
+    /// Returns node distance, or `None` when either node is outside this
+    /// snapshot.
+    ///
+    /// [`Self::distance`] answers an unknown node with the synthetic
+    /// local/remote matrix, which erases the absence; this accessor
+    /// preserves it. When both nodes are present the value is exactly
+    /// `distance(from, to)`, including the default fill for a row entry
+    /// the platform did not report — distinguishing that case is
+    /// [`Self::graded_distance`]'s job, not this one's.
+    #[must_use]
+    pub fn try_distance(&self, from: NumaNodeId, to: NumaNodeId) -> Option<u32> {
+        self.node_index(from)?;
+        self.node_index(to)?;
+        Some(self.distance(from, to))
+    }
+
+    /// Returns node distance with the [`Provenance`] it was obtained at.
+    ///
+    /// The value is always the value [`Self::distance`] returns; the
+    /// grade separates the cases that accessor merges:
+    ///
+    /// - a value read from a platform-reported row is
+    ///   [`Provenance::Measured`] (the Linux SLIT backend);
+    /// - a value from a row the synthetic `10`/`20` matrix supplied —
+    ///   every Windows row, and a Linux row whose sysfs read failed — is
+    ///   [`Provenance::Defaulted`];
+    /// - a value the default rule filled in for an entry missing from a
+    ///   reported row is [`Provenance::Defaulted`] whatever the row's
+    ///   grade: the number is the crate's convention, not a report;
+    /// - a node outside the snapshot resolves to the synthetic matrix at
+    ///   [`Provenance::Defaulted`] — in particular, a distance between
+    ///   two unknown nodes is never graded `Measured`;
+    /// - rows a [`Self::new_for_test`] fixture supplied are
+    ///   [`Provenance::Asserted`], and a single-node snapshot's row is
+    ///   [`Provenance::Defaulted`].
+    ///
+    /// A consumer that weights placement by distance can gate on the
+    /// grade — `graded.require(Provenance::Measured)` — instead of
+    /// treating a two-tier hint as a measured latency.
+    #[must_use]
+    pub fn graded_distance(&self, from: NumaNodeId, to: NumaNodeId) -> Graded<u32> {
+        let (Some(from_index), Some(to_index)) = (self.node_index(from), self.node_index(to))
+        else {
+            let value = if from == to {
+                LOCAL_DISTANCE
+            } else {
+                REMOTE_DISTANCE
+            };
+            return Graded::defaulted(value);
+        };
+        let Some(node) = self.numa_nodes.get(from_index) else {
+            return Graded::defaulted(tables::default_distance(from_index, to_index));
+        };
+        let row_grade = self
+            .distance_provenance
+            .get(from_index)
+            .copied()
+            .unwrap_or(Provenance::Defaulted);
+        let max_node_id = self.node_to_index.len().saturating_sub(1);
+        let (value, from_row) =
+            tables::distance_entry(&node.distances, max_node_id, to, to_index, from_index);
+        if from_row {
+            Graded::new(value, row_grade)
+        } else {
+            // The entry is the default fill: the number is the crate's
+            // convention even when the rest of the row was reported.
+            Graded::defaulted(value)
         }
     }
 

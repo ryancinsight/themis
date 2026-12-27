@@ -125,15 +125,31 @@ pub(crate) fn distance_from_row(
     to_index: usize,
     from_index: usize,
 ) -> u32 {
+    distance_entry(distances, max_node_id, to, to_index, from_index).0
+}
+
+/// The distance [`distance_from_row`] resolves, plus whether the value
+/// came from the row itself (`true`) or from the [`default_distance`]
+/// fill for a missing entry (`false`). The graded distance accessor
+/// grades the two cases differently: a filled entry is the crate's
+/// convention, not a platform report, whatever the row's provenance.
+#[inline]
+pub(crate) fn distance_entry(
+    distances: &[u32],
+    max_node_id: usize,
+    to: NumaNodeId,
+    to_index: usize,
+    from_index: usize,
+) -> (u32, bool) {
     let idx = if distances.len() > max_node_id {
         to.index()
     } else {
         to_index
     };
-    distances
-        .get(idx)
-        .copied()
-        .unwrap_or(default_distance(from_index, to_index))
+    distances.get(idx).copied().map_or_else(
+        || (default_distance(from_index, to_index), false),
+        |value| (value, true),
+    )
 }
 
 /// Fills one source node's adjacency row into `out`, nearest first, returning

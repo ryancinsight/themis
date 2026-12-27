@@ -30,11 +30,12 @@ pub use branded::{
     PinnedSlice, SyncRegionPlacement, ThreadLocalNumaPlacement, ThreadLocalPlacement,
 };
 pub use law::{
-    LocalityDomainId, MemoryTier, NumaBucketIndex, NumaNodeId, PlacementHint, TopologyEpoch,
-    WorkerId,
+    BoundDirection, Graded, LocalityDomainId, MemoryTier, NumaBucketIndex, NumaNodeId,
+    PlacementHint, Provenance, TopologyEpoch, WorkerId,
 };
 pub use query::{
-    current_numa_node, current_processor, refresh_current_numa_node, try_current_numa_node,
+    current_numa_node, current_processor, effective_parallelism, graded_current_numa_node,
+    graded_refresh_current_numa_node, refresh_current_numa_node, try_current_numa_node,
 };
 pub use topology::{
     bind_current_thread, bind_current_thread_to, current_thread_affinity, AffinityChange,

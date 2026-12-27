@@ -5,7 +5,7 @@ use super::super::{
     detect_cache_levels, detect_core_ids, detect_efficiency_classes, logical_processor_count,
     CpuTopology,
 };
-use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+use crate::law::{MemoryTier, NumaNodeId, Provenance, TopologyEpoch};
 use crate::topology::types::NumaNode;
 use crate::topology::MAX_NUMA_NODE_IDS;
 
@@ -97,6 +97,9 @@ pub(super) fn detect() -> Option<CpuTopology> {
 
     Some(CpuTopology {
         epoch: TopologyEpoch::INITIAL,
+        // Windows has no distance source in this backend: every row is
+        // the synthetic matrix, graded as such.
+        distance_provenance: vec![Provenance::Defaulted; numa_nodes.len()].into_boxed_slice(),
         node_to_index: build_node_to_index(&numa_nodes),
         adjacent_nodes: build_adjacent_nodes(&numa_nodes),
         numa_nodes: numa_nodes.into_boxed_slice(),
