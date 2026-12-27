@@ -46,6 +46,31 @@ fn host_processor_span(cpu_root: &Path, processor_node_pairs: &[(u32, NumaNodeId
     span.clamp(1, MAX_PROCESSOR_ID)
 }
 
+/// Parses one node's sysfs `distance` row.
+///
+/// The row is accepted only whole: every token must parse and the token
+/// count must match one of the two layouts `distance_from_row` can read —
+/// compact (one entry per node) or dense-by-id (one entry per id up to the
+/// highest node id). Anything else is a malformed report, and the caller
+/// gets the default row for the node instead of a shifted or truncated
+/// prefix of the real one.
+fn parse_distance_row(
+    value: &str,
+    node_count: usize,
+    dense_len: usize,
+    from_index: usize,
+) -> Vec<u32> {
+    let parsed: Option<Vec<u32>> = value
+        .split_whitespace()
+        .take(MAX_NUMA_NODE_IDS + 1)
+        .map(|part| part.parse::<u32>().ok())
+        .collect();
+    match parsed {
+        Some(row) if row.len() == node_count || row.len() == dense_len => row,
+        _ => build_default_distance_row(node_count, from_index).into_vec(),
+    }
+}
+
 fn detect_from(sysfs_root: &Path) -> CpuTopology {
     let nodes_path = sysfs_root.join("node");
     let cpu_root = sysfs_root.join("cpu");
@@ -80,15 +105,12 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         }
 
         let distance_path = nodes_path.join(format!("node{node_id_raw}/distance"));
+        let dense_len = node_ids
+            .last()
+            .map_or(0, |&max_id| usize::try_from(max_id).map_or(0, |id| id + 1));
         let distances = fs::read_to_string(distance_path).map_or_else(
             |_| build_default_distance_row(node_ids.len(), from_index).into_vec(),
-            |value| {
-                value
-                    .split_whitespace()
-                    .filter_map(|part| part.parse::<u32>().ok())
-                    .take(MAX_NUMA_NODE_IDS)
-                    .collect::<Vec<_>>()
-            },
+            |value| parse_distance_row(&value, node_ids.len(), dense_len, from_index),
         );
 
         numa_nodes.push(NumaNode {
@@ -191,6 +213,67 @@ mod tests {
         let smt = topology.smt().expect("core_ids table");
         assert_eq!(smt.physical_core_count(), 16);
         assert!(smt.core_of(15).is_some());
+    }
+
+    fn three_node_fixture(label: &str, node0_distance: &str) -> TempSysfs {
+        let fixture = TempSysfs::new(label);
+        fixture.write("cpu/possible", "0-2\n");
+        fixture.write("node/node0/cpulist", "0\n");
+        fixture.write("node/node0/distance", node0_distance);
+        fixture.write("node/node1/cpulist", "1\n");
+        fixture.write("node/node1/distance", "20 10 20\n");
+        fixture.write("node/node2/cpulist", "2\n");
+        fixture.write("node/node2/distance", "21 20 10\n");
+        fixture
+    }
+
+    #[test]
+    fn malformed_distance_token_yields_the_default_row_not_a_shifted_one() {
+        // The pre-fix parse dropped the bad token and shifted the rest of
+        // the row left, reporting distance(0 -> 1) = 21 and
+        // distance(0 -> 2) = 20 for this file.
+        let fixture = three_node_fixture("distbad", "10 xx 21\n");
+        let topology = detect_from(fixture.path());
+        assert_eq!(
+            topology.distance(NumaNodeId::new(0), NumaNodeId::new(1)),
+            20,
+            "a malformed token must not shift node 2's distance onto node 1"
+        );
+        assert_eq!(
+            topology.distance(NumaNodeId::new(0), NumaNodeId::new(2)),
+            20
+        );
+    }
+
+    #[test]
+    fn overlong_distance_row_yields_the_default_row() {
+        let fixture = three_node_fixture("distlong", "10 30 40 50\n");
+        let topology = detect_from(fixture.path());
+        assert_eq!(
+            topology.distance(NumaNodeId::new(0), NumaNodeId::new(1)),
+            20
+        );
+        assert_eq!(
+            topology.distance(NumaNodeId::new(0), NumaNodeId::new(2)),
+            20
+        );
+    }
+
+    #[test]
+    fn sparse_node_ids_accept_a_dense_distance_row() {
+        let fixture = TempSysfs::new("distsparse");
+        fixture.write("cpu/possible", "0-2\n");
+        fixture.write("node/node0/cpulist", "0\n");
+        fixture.write("node/node0/distance", "10 20 21\n");
+        fixture.write("node/node2/cpulist", "2\n");
+        fixture.write("node/node2/distance", "21 20 10\n");
+
+        let topology = detect_from(fixture.path());
+        assert_eq!(
+            topology.distance(NumaNodeId::new(0), NumaNodeId::new(2)),
+            21,
+            "a dense-by-id row (one entry per id, not per node) is well-formed"
+        );
     }
 
     #[test]
