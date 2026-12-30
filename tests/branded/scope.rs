@@ -9,6 +9,15 @@ use themis::{
     NumaPinnedSlice, PlacementHint, TopologyEpoch,
 };
 
+/// The parallel-executor registry exercised below is process-global
+/// (`melinoe::sync::register_parallel_executor`): while one test has an
+/// executor registered, every concurrent `partition_for_each_mut_with`
+/// call in this binary routes through it. Tests on either side of that
+/// registry hold this lock for their whole body, so the counting test's
+/// "entered exactly once" assertion measures its own partition rather
+/// than a sibling test's.
+static EXECUTOR_REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn thread_local_scope_controls_placement_state() {
     let observed = thread_local_placement_scope(|mut placement| {
@@ -238,6 +247,9 @@ fn pinned_slice_constructors_retain_branded_values() {
 
 #[test]
 fn pinned_slice_from_fn_and_partition_paths_use_melinoe_collections() {
+    let _registry_guard = EXECUTOR_REGISTRY_LOCK
+        .lock()
+        .expect("executor registry lock");
     let dynamic = sync_region_placement_scope(|placement| {
         let mut dynamic =
             NumaPinnedSlice::from_fn(NumaNodeId::new(0), 16, |index| usize::MAX - index);
@@ -339,6 +351,9 @@ fn placement_partition_routes_through_the_registered_executor() {
         }
     }
 
+    let _registry_guard = EXECUTOR_REGISTRY_LOCK
+        .lock()
+        .expect("executor registry lock");
     melinoe::sync::register_parallel_executor::<Counting>();
 
     sync_region_placement_scope(|placement| {
