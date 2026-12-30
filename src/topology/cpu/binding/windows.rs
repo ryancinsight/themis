@@ -163,6 +163,10 @@ pub(super) fn current() -> Result<Mask, BindError> {
     }
 }
 
+/// 8-byte aligned reply buffer for `GetLogicalProcessorInformationEx`.
+#[repr(C, align(8))]
+struct AlignedReply([u8; REPLY_BYTES]);
+
 /// The `ActiveProcessorMask` of `group`, or `NoActiveProcessor` for a group
 /// the host does not have.
 #[expect(
@@ -173,18 +177,41 @@ fn active_mask(group: u16) -> Result<usize, BindError> {
     let truncated = BindError::Os {
         code: ERROR_BAD_LENGTH,
     };
-    let mut reply = [0u8; REPLY_BYTES];
+    let mut reply = AlignedReply([0u8; REPLY_BYTES]);
     let mut length = u32::try_from(REPLY_BYTES).map_err(|_| truncated)?;
-    // SAFETY: `reply` is a live, initialized buffer of exactly `length` bytes,
-    // `length` is a valid in/out pointer, and the call writes only within the
-    // advertised length, failing with `ERROR_INSUFFICIENT_BUFFER` otherwise.
+    // SAFETY: `reply` is a live, 8-byte aligned, initialized buffer of exactly
+    // `length` bytes, `length` is a valid in/out pointer, and the call writes
+    // only within the advertised length, failing with `ERROR_INSUFFICIENT_BUFFER`
+    // otherwise.
     let succeeded = unsafe {
-        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.as_mut_ptr().cast(), &mut length)
+        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.0.as_mut_ptr().cast(), &mut length)
     };
     if succeeded == 0 {
         return Err(win32_error());
     }
-    let active_groups = reply
+    let written = usize::try_from(length)
+        .ok()
+        .and_then(|len| reply.0.get(..len))
+        .ok_or(truncated)?;
+    let relationship = written
+        .get(..4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_ne_bytes)
+        .ok_or(truncated)?;
+    let record_size = written
+        .get(4..8)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_ne_bytes)
+        .ok_or(truncated)?;
+    let record_len = usize::try_from(record_size).ok().ok_or(truncated)?;
+    if relationship != RELATION_GROUP
+        || record_len < GROUP_INFOS_OFFSET
+        || record_len > written.len()
+    {
+        return Err(truncated);
+    }
+    let record = written.get(..record_len).ok_or(truncated)?;
+    let active_groups = record
         .get(ACTIVE_GROUPS_OFFSET..ACTIVE_GROUPS_OFFSET + 2)
         .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
         .map(u16::from_ne_bytes)
@@ -193,7 +220,7 @@ fn active_mask(group: u16) -> Result<usize, BindError> {
         return Err(BindError::NoActiveProcessor);
     }
     let offset = GROUP_INFOS_OFFSET + usize::from(group) * GROUP_INFO_BYTES + ACTIVE_MASK_OFFSET;
-    reply
+    record
         .get(offset..offset + size_of::<usize>())
         .and_then(|bytes| <[u8; size_of::<usize>()]>::try_from(bytes).ok())
         .map(usize::from_ne_bytes)

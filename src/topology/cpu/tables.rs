@@ -68,11 +68,15 @@ pub fn build_processor_to_node(
         .map(|(processor, _)| *processor as usize)
         .max()
         .unwrap_or(0);
-    let len = logical_processors.max(max_processor + 1).max(1);
     assert!(
-        len <= 32768,
-        "invariant check failed: processor count {len} exceeds maximum limit of 32768"
+        max_processor < 32768,
+        "invariant check failed: processor id {max_processor} exceeds maximum limit of 32768"
     );
+    assert!(
+        logical_processors <= 32768,
+        "invariant check failed: processor count {logical_processors} exceeds maximum limit of 32768"
+    );
+    let len = logical_processors.max(max_processor + 1).max(1);
     let mut processor_to_node = vec![NumaNodeId::INVALID; len];
     for (processor, node) in mappings {
         processor_to_node[*processor as usize] = *node;

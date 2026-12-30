@@ -16,16 +16,11 @@ pub enum MemoryTier {
     /// Standard host DRAM.
     #[default]
     Dram,
-    /// Coherent unified memory shared across host CPU, integrated GPU, and
-    /// on-die NPU (e.g. Apple Silicon, APUs, Grace-Hopper).
-    Unified,
     /// High-bandwidth memory (host- or device-attached HBM stacks).
     Hbm,
     /// Device-attached GDDR memory (discrete-GPU global memory that is not
     /// HBM; distinct bandwidth/latency law from `Hbm`).
     Gddr,
-    /// CXL-attached pooled or expanded memory.
-    Cxl,
     /// Page-locked (pinned) host memory for DMA staging transfers.
     HostPinned,
     /// Device-local memory of an unspecified technology.
@@ -38,6 +33,11 @@ pub enum MemoryTier {
     /// GPU shared/local memory per compute unit (budgeted; declared at
     /// kernel launch, never host-allocated).
     SharedMem,
+    /// Coherent unified memory shared across host CPU, integrated GPU, and
+    /// on-die NPU (e.g. Apple Silicon, APUs, Grace-Hopper).
+    Unified,
+    /// CXL-attached pooled or expanded memory.
+    Cxl,
     /// On-chip SRAM/VMEM/BRAM scratchpad on NPUs, TPUs, FPGAs, and dataflow
     /// ASICs (budgeted; compiler-managed, never host-allocated).
     Sram,

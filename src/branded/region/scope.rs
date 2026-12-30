@@ -395,6 +395,8 @@ pub fn sync_region_placement_scope<R>(
 
 #[cfg(test)]
 mod tests {
+    use std::boxed::Box;
+
     use super::assert_distinct_node_ids;
     use crate::{MemoryTier, NumaNode, NumaNodeId};
 
