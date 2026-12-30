@@ -3,7 +3,7 @@
 use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 use super::types::GpuDeviceProperties;
-use crate::law::{MemoryTier, TopologyEpoch};
+use crate::law::{LocalityDomainId, MemoryTier, NumaNodeId, TopologyEpoch};
 
 /// GPU device topology snapshot (atlas ADR 0002).
 ///
@@ -20,6 +20,8 @@ use crate::law::{MemoryTier, TopologyEpoch};
 pub struct GpuTopology {
     epoch: TopologyEpoch,
     properties: GpuDeviceProperties,
+    numa_node: Option<NumaNodeId>,
+    locality_domain: Option<LocalityDomainId>,
 }
 
 impl GpuTopology {
@@ -29,7 +31,37 @@ impl GpuTopology {
         Self {
             epoch: TopologyEpoch::INITIAL,
             properties,
+            numa_node: None,
+            locality_domain: None,
         }
+    }
+
+    /// Attach the nearest host NUMA node reported by the OS or driver.
+    #[must_use]
+    pub const fn with_numa_node(mut self, node: NumaNodeId) -> Self {
+        self.numa_node = Some(node);
+        self
+    }
+
+    /// Attach the coarse locality domain reported by the OS or driver.
+    #[must_use]
+    pub const fn with_locality_domain(mut self, domain: LocalityDomainId) -> Self {
+        self.locality_domain = Some(domain);
+        self
+    }
+
+    /// Nearest host NUMA node, when reported.
+    #[must_use]
+    #[inline]
+    pub const fn numa_node(&self) -> Option<NumaNodeId> {
+        self.numa_node
+    }
+
+    /// Coarse locality domain, when reported.
+    #[must_use]
+    #[inline]
+    pub const fn locality_domain(&self) -> Option<LocalityDomainId> {
+        self.locality_domain
     }
 
     /// Snapshot epoch.

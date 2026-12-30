@@ -37,6 +37,67 @@ fn default_placement_is_current_dram() {
     assert_eq!(MemoryTier::default(), MemoryTier::Dram);
 }
 
+#[test]
+fn memory_tier_classifies_allocatable_and_budgeted_tiers() {
+    assert!(MemoryTier::Dram.is_host_allocatable());
+    assert!(MemoryTier::Unified.is_host_allocatable());
+    assert!(MemoryTier::Hbm.is_host_allocatable());
+    assert!(MemoryTier::Gddr.is_host_allocatable());
+    assert!(MemoryTier::Cxl.is_host_allocatable());
+    assert!(MemoryTier::HostPinned.is_host_allocatable());
+    assert!(MemoryTier::Device.is_host_allocatable());
+    assert!(MemoryTier::Persistent.is_host_allocatable());
+
+    assert!(!MemoryTier::Registers.is_host_allocatable());
+    assert!(!MemoryTier::SharedMem.is_host_allocatable());
+    assert!(!MemoryTier::Sram.is_host_allocatable());
+    assert!(MemoryTier::Sram.is_budgeted_only());
+}
+
+#[test]
+fn interconnect_distances_are_ordered_by_cost() {
+    use super::{InterconnectDistance, PeerInterconnect};
+
+    assert_eq!(
+        InterconnectDistance::SAME_DEVICE.kind,
+        PeerInterconnect::SameDevice
+    );
+    const {
+        assert!(
+            InterconnectDistance::SAME_DEVICE.relative_cost
+                < InterconnectDistance::UNIFIED_COHERENT.relative_cost
+        );
+    }
+    assert!(
+        InterconnectDistance::UNIFIED_COHERENT.relative_cost
+            < InterconnectDistance::direct_peer(1).relative_cost
+    );
+    assert!(
+        InterconnectDistance::direct_peer(1).relative_cost
+            < InterconnectDistance::pcie_host_staged(true).relative_cost
+    );
+    assert!(
+        InterconnectDistance::pcie_host_staged(true).relative_cost
+            < InterconnectDistance::pcie_host_staged(false).relative_cost
+    );
+    assert!(
+        InterconnectDistance::pcie_host_staged(false).relative_cost
+            < InterconnectDistance::network_fabric(1).relative_cost
+    );
+    assert!(InterconnectDistance::SAME_DEVICE < InterconnectDistance::UNIFIED_COHERENT);
+    assert!(InterconnectDistance::UNIFIED_COHERENT < InterconnectDistance::direct_peer(1));
+    assert!(InterconnectDistance::direct_peer(1) < InterconnectDistance::pcie_host_staged(true));
+    assert!(
+        InterconnectDistance::pcie_host_staged(true)
+            < InterconnectDistance::pcie_host_staged(false)
+    );
+    assert!(
+        InterconnectDistance::pcie_host_staged(false) < InterconnectDistance::network_fabric(1)
+    );
+    // Ordering must follow relative_cost even across interconnect kinds.
+    assert!(InterconnectDistance::pcie_host_staged(true) < InterconnectDistance::direct_peer(10));
+}
+
 // ── Property-based modular-arithmetic invariants ──
 //
 // `NumaBucketIndex<BUCKETS>::new`/`wrapping_add` were example-tested only at a

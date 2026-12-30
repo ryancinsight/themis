@@ -30,8 +30,8 @@ pub use branded::{
     PinnedSlice, SyncRegionPlacement, ThreadLocalNumaPlacement, ThreadLocalPlacement,
 };
 pub use law::{
-    LocalityDomainId, MemoryTier, NumaBucketIndex, NumaNodeId, PlacementHint, TopologyEpoch,
-    WorkerId,
+    InterconnectDistance, LocalityDomainId, MemoryTier, NumaBucketIndex, NumaNodeId,
+    PeerInterconnect, PlacementHint, TopologyEpoch, WorkerId,
 };
 pub use query::{
     current_numa_node, current_processor, refresh_current_numa_node, try_current_numa_node,
@@ -41,8 +41,10 @@ pub use topology::{
     BindError, ThreadAffinity,
 };
 pub use topology::{
-    CacheLevel, CoreId, CpuEfficiencyView, CpuSmtView, CpuTopology, EfficiencyClass,
-    EfficiencyTier, GpuDeviceProperties, GpuTopology, NumaNode, TpuDeviceProperties, TpuTopology,
+    AcceleratorTopology, CacheLevel, CoreId, CpuEfficiencyView, CpuSmtView, CpuTopology,
+    CustomAcceleratorProperties, CustomAcceleratorTopology, EfficiencyClass, EfficiencyTier,
+    GpuDeviceProperties, GpuTopology, NpuDeviceProperties, NpuTopology, NumaNode,
+    TpuDeviceProperties, TpuTopology,
 };
 #[cfg(windows)]
 pub use topology::{ProcessorAffinityGroups, ProcessorGroupAffinity};
