@@ -6,7 +6,7 @@ use super::super::efficiency::detect_efficiency_classes_from;
 use super::super::smt::detect_core_ids_from;
 use super::super::{
     build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
-    logical_processor_count, parse_cpu_list, CpuTopology,
+    logical_processor_count, CpuTopology,
 };
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
 use crate::topology::types::NumaNode;
@@ -71,8 +71,11 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     for (from_index, node_id_raw) in node_ids.iter().enumerate() {
         let node_id = NumaNodeId::new(*node_id_raw);
         let cpulist_path = nodes_path.join(format!("node{node_id_raw}/cpulist"));
+        // Strict, like the cache and efficiency readers: a malformed list
+        // is an unreadable one (empty membership), never a silent subset
+        // of the node's processors.
         let processors = fs::read_to_string(cpulist_path)
-            .map(|value| parse_cpu_list(&value))
+            .map(|value| parse_cpu_set(&value).unwrap_or_default())
             .unwrap_or_default();
 
         for processor in &processors {
@@ -191,6 +194,23 @@ mod tests {
         let smt = topology.smt().expect("core_ids table");
         assert_eq!(smt.physical_core_count(), 16);
         assert!(smt.core_of(15).is_some());
+    }
+
+    #[test]
+    fn malformed_node_cpulist_yields_empty_membership_not_a_subset() {
+        // The pre-fix tolerant parse dropped the broken range and kept
+        // [0, 1, 2, 3]: a fabricated subset of the node's membership.
+        let fixture = TempSysfs::new("cpulistbad");
+        fixture.write("cpu/possible", "0-11\n");
+        fixture.write("node/node0/cpulist", "0-3,8-broken\n");
+        fixture.write("node/node0/distance", "10\n");
+
+        let topology = detect_from(fixture.path());
+        assert!(
+            topology.numa_nodes()[0].processors.is_empty(),
+            "a malformed cpulist is an unreadable one, not a partial one"
+        );
+        assert_eq!(topology.processor_to_numa_node(1), None);
     }
 
     #[test]
