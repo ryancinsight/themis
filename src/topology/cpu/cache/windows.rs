@@ -59,13 +59,14 @@ pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
         return None;
     }
 
-    let mut buffer = vec![0u8; buffer_length];
-    // SAFETY: `buffer` is writable for `buffer_length` bytes, and the API was
-    // queried immediately above for this exact relationship and capacity.
+    let mut words = vec![0u64; buffer_length.div_ceil(8)];
+    // SAFETY: `words` is 8-byte aligned and writable for at least
+    // `buffer_length` bytes, and the API was queried immediately above for this
+    // exact relationship and capacity.
     let second_call = unsafe {
         GetLogicalProcessorInformationEx(
             RELATION_CACHE,
-            buffer.as_mut_ptr().cast(),
+            words.as_mut_ptr().cast(),
             core::ptr::addr_of_mut!(returned_length),
         )
     };
@@ -73,8 +74,15 @@ pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
         return None;
     }
     let used = usize::try_from(returned_length).ok()?;
-    let bytes = buffer.get(..used.min(buffer.len()))?;
-    parse_records(bytes)
+    if used > buffer_length {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(used);
+    for word in &words {
+        bytes.extend_from_slice(&word.to_ne_bytes());
+    }
+    bytes.truncate(used);
+    parse_records(&bytes)
 }
 
 #[cfg(windows)]
@@ -167,14 +175,17 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
                 continue;
             }
             let processor = usize::from(group).checked_mul(64)?.checked_add(bit)?;
-            if processor < MAX_PROCESSOR_ID {
-                shared_processors.push(u32::try_from(processor).ok()?);
+            if processor >= MAX_PROCESSOR_ID {
+                return None;
             }
+            shared_processors.push(u32::try_from(processor).ok()?);
         }
     }
     if shared_processors.is_empty() {
         return None;
     }
+    shared_processors.sort_unstable();
+    shared_processors.dedup();
 
     Some(CacheLevel {
         level,
@@ -277,6 +288,33 @@ mod tests {
         let mut record = cache_record(3, 33_554_432, 64, super::CACHE_UNIFIED);
         let too_many = u16::try_from(super::MAX_GROUPS + 1).expect("fits in u16");
         record[38..40].copy_from_slice(&too_many.to_ne_bytes());
+        assert!(parse_cache_record(&record).is_none());
+    }
+
+    #[test]
+    fn multigroup_cache_sorts_and_dedups_and_rejects_out_of_range() {
+        let record_size = GROUP_MASK_OFFSET + 2 * GROUP_AFFINITY_BYTES;
+        let mut record = vec![0u8; record_size];
+        record[0..4].copy_from_slice(&2u32.to_ne_bytes());
+        let size_field = u32::try_from(record_size).expect("record size fits in u32");
+        record[4..8].copy_from_slice(&size_field.to_ne_bytes());
+        record[8] = 3;
+        record[10..12].copy_from_slice(&64u16.to_ne_bytes());
+        record[12..16].copy_from_slice(&33_554_432u32.to_ne_bytes());
+        record[CACHE_TYPE_OFFSET..CACHE_TYPE_OFFSET + 4]
+            .copy_from_slice(&super::CACHE_UNIFIED.to_ne_bytes());
+        record[38..40].copy_from_slice(&2u16.to_ne_bytes());
+        // Group 1 first, then group 0 with overlap to verify sort + dedup.
+        record[GROUP_MASK_OFFSET..GROUP_MASK_OFFSET + 8].copy_from_slice(&0b11u64.to_ne_bytes());
+        record[GROUP_MASK_OFFSET + 8..GROUP_MASK_OFFSET + 10].copy_from_slice(&1u16.to_ne_bytes());
+        let second = GROUP_MASK_OFFSET + GROUP_AFFINITY_BYTES;
+        record[second..second + 8].copy_from_slice(&0b10u64.to_ne_bytes());
+        record[second + 8..second + 10].copy_from_slice(&0u16.to_ne_bytes());
+        let level = parse_cache_record(&record).expect("valid multi-group cache");
+        assert_eq!(&*level.shared_processors, &[1, 64, 65]);
+
+        // Group 512 puts processor 32768 out of range — must reject entire record.
+        record[second + 8..second + 10].copy_from_slice(&512u16.to_ne_bytes());
         assert!(parse_cache_record(&record).is_none());
     }
 }

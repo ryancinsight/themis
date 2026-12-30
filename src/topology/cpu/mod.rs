@@ -28,8 +28,6 @@ pub use binding::{
 };
 #[cfg(all(feature = "std", windows))]
 pub(crate) use cache::detect_cache_levels;
-#[cfg(all(feature = "std", target_os = "linux"))]
-pub(crate) use cpulist::parse_cpu_list;
 #[cfg(all(feature = "std", windows))]
 pub(crate) use efficiency::detect_efficiency_classes;
 pub use efficiency_view::{CpuEfficiencyView, EfficiencyTier};

@@ -60,13 +60,14 @@ pub(in crate::topology::cpu) fn core_records() -> Option<Vec<u8>> {
         return None;
     }
 
-    let mut buffer = vec![0u8; buffer_length];
-    // SAFETY: `buffer` is writable for `buffer_length` bytes, and the API was
-    // queried immediately above for this exact relationship and capacity.
+    let mut words = vec![0u64; buffer_length.div_ceil(8)];
+    // SAFETY: `words` is 8-byte aligned and writable for at least
+    // `buffer_length` bytes, and the API was queried immediately above for this
+    // exact relationship and capacity.
     let second_call = unsafe {
         GetLogicalProcessorInformationEx(
             RELATION_PROCESSOR_CORE,
-            buffer.as_mut_ptr().cast(),
+            words.as_mut_ptr().cast(),
             core::ptr::addr_of_mut!(returned_length),
         )
     };
@@ -74,6 +75,13 @@ pub(in crate::topology::cpu) fn core_records() -> Option<Vec<u8>> {
         return None;
     }
     let used = usize::try_from(returned_length).ok()?;
-    buffer.truncate(used.min(buffer.len()));
+    if used > buffer_length {
+        return None;
+    }
+    let mut buffer = Vec::with_capacity(used);
+    for word in &words {
+        buffer.extend_from_slice(&word.to_ne_bytes());
+    }
+    buffer.truncate(used);
     Some(buffer)
 }
