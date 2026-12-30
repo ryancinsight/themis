@@ -1,7 +1,9 @@
-//! CPU, GPU, and TPU topology representations.
+//! CPU, GPU, TPU, NPU, and custom accelerator topology representations.
 
+mod accelerator;
 mod cpu;
 mod gpu;
+mod npu;
 mod tpu;
 mod types;
 
@@ -27,6 +29,7 @@ pub(crate) const MAX_NUMA_NODE_IDS: usize = 1024;
 ))]
 pub(crate) const MAX_PROCESSOR_ID: usize = 32_768;
 
+pub use accelerator::{AcceleratorTopology, CustomAcceleratorTopology};
 pub use cpu::{
     bind_current_thread, bind_current_thread_to, current_thread_affinity, AffinityChange,
     BindError, ThreadAffinity,
@@ -35,9 +38,11 @@ pub use cpu::{CpuEfficiencyView, CpuSmtView, CpuTopology, EfficiencyTier};
 #[cfg(windows)]
 pub use cpu::{ProcessorAffinityGroups, ProcessorGroupAffinity};
 pub use gpu::GpuTopology;
+pub use npu::NpuTopology;
 pub use tpu::TpuTopology;
 pub use types::{
-    CacheLevel, CoreId, EfficiencyClass, GpuDeviceProperties, NumaNode, TpuDeviceProperties,
+    CacheLevel, CoreId, CustomAcceleratorProperties, EfficiencyClass, GpuDeviceProperties,
+    NpuDeviceProperties, NumaNode, TpuDeviceProperties,
 };
 
 // Test-only re-export of CPU table builders so the crate root can surface them
