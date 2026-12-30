@@ -235,8 +235,15 @@ mod tests {
 
         let topology = detect_from(fixture.path());
         assert_eq!(topology.logical_processors(), 4);
-        assert!(topology.efficiency().is_some_and(|e| e.is_hybrid()));
-        assert_eq!(topology.smt().map(|s| s.physical_core_count()), Some(4));
+        assert!(topology
+            .efficiency()
+            .is_some_and(crate::topology::cpu::CpuEfficiencyView::is_hybrid));
+        assert_eq!(
+            topology
+                .smt()
+                .map(crate::topology::cpu::CpuSmtView::physical_core_count),
+            Some(4)
+        );
     }
 
     #[test]
