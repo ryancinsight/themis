@@ -19,7 +19,7 @@ pub fn current_numa_node() -> NumaNodeId {
 
     #[cfg(not(feature = "std"))]
     {
-        NumaNodeId::ZERO
+        query_numa_node_or_default()
     }
 }
 

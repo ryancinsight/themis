@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use crate::topology::MAX_PROCESSOR_ID;
 use core::ops::RangeInclusive;
 
+#[cfg(test)]
 pub(crate) fn parse_cpu_list(cpulist: &str) -> Vec<u32> {
     let mut processors = Vec::with_capacity(64);
     for part in cpulist.trim().split(',') {

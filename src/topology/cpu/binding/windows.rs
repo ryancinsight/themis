@@ -90,7 +90,7 @@ impl Mask {
                 first = false;
             } else if single.group() != result.group {
                 return Err(BindError::SpansGroups {
-                    groups: distinct_groups(result.group, single.group(), processors),
+                    groups: distinct_groups(result.group, single.group(), processors)?,
                 });
             }
             result.mask |= single.mask();
@@ -117,17 +117,26 @@ impl Mask {
 /// Counts the distinct groups named by two known groups and the unread rest of
 /// an input, in a 65 536-bit stack set. Runs only on the refusal path.
 #[inline(never)]
-fn distinct_groups(first: u16, second: u16, rest: impl Iterator<Item = u32>) -> u32 {
+fn distinct_groups(
+    first: u16,
+    second: u16,
+    rest: impl Iterator<Item = u32>,
+) -> Result<u32, BindError> {
     let mut seen = [0u64; 1024];
-    let groups = [first, second]
-        .into_iter()
-        .chain(rest.filter_map(|processor| u16::try_from(processor / PROCESSORS_PER_GROUP).ok()));
-    for group in groups {
+    for group in [first, second] {
         if let Some(word) = seen.get_mut(usize::from(group) / 64) {
             *word |= 1 << (group % 64);
         }
     }
-    seen.iter().map(|word| word.count_ones()).sum()
+    for processor in rest {
+        let single = ProcessorGroupAffinity::from_processor(processor)
+            .ok_or(BindError::OutOfRange { processor })?;
+        let group = single.group();
+        if let Some(word) = seen.get_mut(usize::from(group) / 64) {
+            *word |= 1 << (group % 64);
+        }
+    }
+    Ok(seen.iter().map(|word| word.count_ones()).sum())
 }
 
 /// Reads `GetLastError` right after the failing call, before any other call on

@@ -7,7 +7,27 @@ use std::path::Path;
 
 const MAX_CPU_ENTRIES: usize = 32_768;
 const MAX_CACHE_INDICES: usize = 64;
-const MAX_CACHE_LEVELS: usize = 512;
+const MAX_CACHE_LEVELS: usize = MAX_CPU_ENTRIES * 3;
+
+fn parse_canonical_usize(digits: &str) -> Option<usize> {
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    digits.parse::<usize>().ok()
+}
+
+fn parse_canonical_u64(digits: &str) -> Option<u64> {
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
 
 pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
     let mut cpu_paths = fs::read_dir(cpu_root)
@@ -15,7 +35,7 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let processor = name.strip_prefix("cpu")?.parse::<usize>().ok()?;
+            let processor = parse_canonical_usize(name.strip_prefix("cpu")?)?;
             (processor < MAX_CPU_ENTRIES).then_some((processor, entry.path()))
         })
         .collect::<Vec<_>>();
@@ -31,7 +51,7 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
-                let index = name.strip_prefix("index")?.parse::<usize>().ok()?;
+                let index = parse_canonical_usize(name.strip_prefix("index")?)?;
                 (index < MAX_CACHE_INDICES).then_some((index, entry.path()))
             })
             .collect::<Vec<_>>();
@@ -64,10 +84,10 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
                 .iter()
                 .any(|existing: &CacheLevel| existing == &candidate)
             {
-                levels.push(candidate);
                 if levels.len() >= MAX_CACHE_LEVELS {
-                    return Some(levels.into_boxed_slice());
+                    return None;
                 }
+                levels.push(candidate);
             }
         }
     }
@@ -144,7 +164,7 @@ fn parse_cache_size(value: &str) -> Option<usize> {
         Some(b'G' | b'g') => (&value[..value.len().saturating_sub(1)], 1024u64.pow(3)),
         _ => (value, 1),
     };
-    let bytes = digits.trim().parse::<u64>().ok()?.checked_mul(multiplier)?;
+    let bytes = parse_canonical_u64(digits)?.checked_mul(multiplier)?;
     usize::try_from(bytes).ok().filter(|bytes| *bytes > 0)
 }
 
@@ -168,5 +188,18 @@ mod size_tests {
         assert_eq!(parse_cache_size("0"), None);
         assert_eq!(parse_cache_size("32KB"), None);
         assert_eq!(parse_cache_size("not-a-size"), None);
+        assert_eq!(parse_cache_size("+32K"), None);
+        assert_eq!(parse_cache_size("32 K"), None);
+        assert_eq!(parse_cache_size("00K"), None);
+    }
+
+    #[test]
+    fn canonical_usize_rejects_noncanonical_spellings() {
+        assert_eq!(super::parse_canonical_usize("0"), Some(0));
+        assert_eq!(super::parse_canonical_usize("42"), Some(42));
+        assert_eq!(super::parse_canonical_usize(""), None);
+        assert_eq!(super::parse_canonical_usize("00"), None);
+        assert_eq!(super::parse_canonical_usize("01"), None);
+        assert_eq!(super::parse_canonical_usize("+1"), None);
     }
 }

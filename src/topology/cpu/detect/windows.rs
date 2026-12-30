@@ -7,7 +7,16 @@ use super::super::{
 };
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
 use crate::topology::types::NumaNode;
-use crate::topology::MAX_NUMA_NODE_IDS;
+use crate::topology::{MAX_NUMA_NODE_IDS, MAX_PROCESSOR_ID};
+
+fn single_node_with_metadata(logical_processors: usize) -> CpuTopology {
+    let count = logical_processors.clamp(1, MAX_PROCESSOR_ID);
+    let mut topology = CpuTopology::single_node(count);
+    topology.cache_levels = detect_cache_levels(count);
+    topology.efficiency_classes = detect_efficiency_classes(count);
+    topology.core_ids = detect_core_ids(count);
+    topology
+}
 
 // `CpuTopology::detect` exposes `Option<CpuTopology>` publicly: it models
 // "no backend could produce a topology". Every current backend resolves to at
@@ -41,7 +50,7 @@ pub(super) fn detect() -> Option<CpuTopology> {
     if unsafe { GetNumaHighestNodeNumber(core::ptr::addr_of_mut!(highest_node)) } == 0
         || (highest_node as usize) >= MAX_NUMA_NODE_IDS
     {
-        return Some(CpuTopology::single_node(logical_processor_count()));
+        return Some(single_node_with_metadata(logical_processor_count()));
     }
 
     let node_count = highest_node.saturating_add(1) as usize;
@@ -83,6 +92,9 @@ pub(super) fn detect() -> Option<CpuTopology> {
                 logical_processors = logical_processors.max(system_processor as usize + 1);
             }
         }
+        if processors.is_empty() {
+            continue;
+        }
         numa_nodes.push(NumaNode {
             id: node_id,
             processors: processors.into_boxed_slice(),
@@ -92,7 +104,7 @@ pub(super) fn detect() -> Option<CpuTopology> {
     }
 
     if numa_nodes.is_empty() {
-        return Some(CpuTopology::single_node(logical_processor_count()));
+        return Some(single_node_with_metadata(logical_processor_count()));
     }
 
     Some(CpuTopology {

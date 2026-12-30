@@ -10,12 +10,29 @@ use crate::topology::types::EfficiencyClass;
 use std::fs;
 use std::path::Path;
 
+/// Mainline Linux Intel hybrid PMU directories, ordered from least to most
+/// performant (`/sys/devices/{cpu_lowpower,cpu_atom,cpu_core}/cpus`).
+const MAINLINE_PMU_NAMES: [&str; 3] = ["cpu_lowpower", "cpu_atom", "cpu_core"];
+
 pub(super) fn detect_from(
     cpu_root: &Path,
     logical_processors: usize,
 ) -> Option<Box<[EfficiencyClass]>> {
     if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
         return None;
+    }
+
+    // Prefer mainline Linux Intel hybrid PMU directories when present under
+    // `<devices_root>/{cpu_lowpower,cpu_atom,cpu_core}/cpus`.
+    if let Some(devices_root) = cpu_root.parent().and_then(Path::parent) {
+        let pmu_lists: Vec<Option<String>> = MAINLINE_PMU_NAMES
+            .iter()
+            .map(|name| fs::read_to_string(devices_root.join(format!("{name}/cpus"))).ok())
+            .collect();
+        let pmu_refs: Vec<Option<&str>> = pmu_lists.iter().map(Option::as_deref).collect();
+        if let Some(capacities) = capacities_from_cpu_types(&pmu_refs, logical_processors) {
+            return classes_from_capacities(&capacities, logical_processors);
+        }
     }
 
     let type_lists: Vec<Option<String>> = CPU_TYPE_NAMES

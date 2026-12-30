@@ -6,7 +6,7 @@ use super::super::efficiency::detect_efficiency_classes_from;
 use super::super::smt::detect_core_ids_from;
 use super::super::{
     build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
-    logical_processor_count, parse_cpu_list, CpuTopology,
+    logical_processor_count, CpuTopology,
 };
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
 use crate::topology::types::NumaNode;
@@ -57,6 +57,41 @@ fn parse_canonical_node_id(name: &str) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
+fn parse_distance_row(value: &str, node_ids: &[u32], from_index: usize) -> Vec<u32> {
+    let fallback = || build_default_distance_row(node_ids.len(), from_index).into_vec();
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > MAX_NUMA_NODE_IDS {
+        return fallback();
+    }
+    let max_node_span = node_ids
+        .iter()
+        .copied()
+        .max()
+        .and_then(|id| usize::try_from(id).ok()?.checked_add(1));
+    if tokens.len() != node_ids.len() && Some(tokens.len()) != max_node_span {
+        return fallback();
+    }
+    let mut distances = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        if !token.bytes().all(|b| b.is_ascii_digit()) || (token.len() > 1 && token.starts_with('0'))
+        {
+            return fallback();
+        }
+        let Ok(distance) = token.parse::<u32>() else {
+            return fallback();
+        };
+        distances.push(distance);
+    }
+    distances
+}
+
+fn parse_node_cpulist(value: &str) -> Vec<u32> {
+    if value.trim().is_empty() {
+        return Vec::new();
+    }
+    parse_cpu_set(value).unwrap_or_default()
+}
+
 fn detect_from(sysfs_root: &Path) -> CpuTopology {
     let nodes_path = sysfs_root.join("node");
     let cpu_root = sysfs_root.join("cpu");
@@ -89,7 +124,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         let node_id = NumaNodeId::new(*node_id_raw);
         let cpulist_path = nodes_path.join(format!("node{node_id_raw}/cpulist"));
         let processors = fs::read_to_string(cpulist_path)
-            .map(|value| parse_cpu_list(&value))
+            .map(|value| parse_node_cpulist(&value))
             .unwrap_or_default();
 
         for processor in &processors {
@@ -99,13 +134,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         let distance_path = nodes_path.join(format!("node{node_id_raw}/distance"));
         let distances = fs::read_to_string(distance_path).map_or_else(
             |_| build_default_distance_row(node_ids.len(), from_index).into_vec(),
-            |value| {
-                value
-                    .split_whitespace()
-                    .filter_map(|part| part.parse::<u32>().ok())
-                    .take(MAX_NUMA_NODE_IDS)
-                    .collect::<Vec<_>>()
-            },
+            |value| parse_distance_row(&value, &node_ids, from_index),
         );
 
         numa_nodes.push(NumaNode {
@@ -258,5 +287,52 @@ mod tests {
         let topology = detect_from(fixture.path());
         assert_eq!(topology.numa_nodes().len(), 1);
         assert_eq!(topology.numa_nodes()[0].id, NumaNodeId::ZERO);
+    }
+
+    #[test]
+    fn malformed_distance_row_falls_back_to_defaults() {
+        let fixture = TempSysfs::new("bad_distance");
+        fixture.write("cpu/possible", "0-3\n");
+        fixture.write("node/node0/cpulist", "0-1\n");
+        fixture.write("node/node0/distance", "10 bogus 20\n");
+        fixture.write("node/node1/cpulist", "2-3\n");
+        fixture.write("node/node1/distance", "20 10\n");
+
+        let topology = detect_from(fixture.path());
+        assert_eq!(
+            &*topology.numa_nodes()[0].distances,
+            &[
+                crate::topology::cpu::LOCAL_DISTANCE,
+                crate::topology::cpu::REMOTE_DISTANCE
+            ]
+        );
+        assert_eq!(&*topology.numa_nodes()[1].distances, &[20, 10]);
+    }
+
+    #[test]
+    fn malformed_node_cpulist_is_rejected_completely() {
+        let fixture = TempSysfs::new("bad_cpulist");
+        fixture.write("cpu/possible", "0-3\n");
+        fixture.write("node/node0/cpulist", "0-1,broken\n");
+        fixture.write("node/node0/distance", "10\n");
+
+        let topology = detect_from(fixture.path());
+        assert!(topology.numa_nodes()[0].processors.is_empty());
+    }
+
+    #[test]
+    fn mainline_intel_hybrid_pmu_paths_are_detected() {
+        let fixture = TempSysfs::new("mainline_pmu");
+        let cpu_root = fixture.path().join("system/cpu");
+        fs::create_dir_all(&cpu_root).expect("create system/cpu");
+        fixture.write("cpu_lowpower/cpus", "0\n");
+        fixture.write("cpu_atom/cpus", "1-2\n");
+        fixture.write("cpu_core/cpus", "3\n");
+
+        let classes =
+            super::detect_efficiency_classes_from(&cpu_root, 4).expect("mainline PMU hybrid");
+        assert!(classes[0].rank() < classes[1].rank());
+        assert_eq!(classes[1].rank(), classes[2].rank());
+        assert!(classes[1].rank() < classes[3].rank());
     }
 }

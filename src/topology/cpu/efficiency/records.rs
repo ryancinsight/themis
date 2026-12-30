@@ -105,6 +105,7 @@ fn parse_core_record(record: &[u8], core: u32, entries: &mut Vec<ProcessorClass>
         return None;
     }
 
+    let before = entries.len();
     for group_index in 0..group_count {
         let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
         let mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
@@ -125,7 +126,7 @@ fn parse_core_record(record: &[u8], core: u32, entries: &mut Vec<ProcessorClass>
         }
     }
 
-    Some(())
+    (entries.len() > before).then_some(())
 }
 
 fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
@@ -367,5 +368,12 @@ mod tests {
         // Group 512 puts the first bit at processor 32768, the crate's cap.
         let record = core_record(0, &[(512, 0b1)]);
         assert_eq!(parse_processor_cores(&record), None);
+    }
+
+    #[test]
+    fn empty_mask_core_record_is_rejected() {
+        let mut buf = core_record(0, &[(0, 0)]);
+        buf.extend_from_slice(&core_record(0, &[(0, 0b1)]));
+        assert_eq!(parse_processor_cores(&buf), None);
     }
 }
