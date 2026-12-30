@@ -46,8 +46,15 @@ impl NumaNodeId {
 
 /// NUMA bucket identity for a fixed-size placement table.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NumaBucketIndex<const BUCKETS: usize>(usize);
+
+impl<const BUCKETS: usize> Default for NumaBucketIndex<BUCKETS> {
+    fn default() -> Self {
+        let () = Self::ASSERT_NONZERO;
+        Self(0)
+    }
+}
 
 impl<const BUCKETS: usize> NumaBucketIndex<BUCKETS> {
     const ASSERT_NONZERO: () = {

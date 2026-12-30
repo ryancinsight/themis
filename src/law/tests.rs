@@ -161,3 +161,75 @@ macro_rules! bucket_index_properties {
 bucket_index_properties!(buckets_1, 1);
 bucket_index_properties!(buckets_7, 7);
 bucket_index_properties!(buckets_16, 16);
+
+#[test]
+fn memory_tier_discriminants_preserve_0_11_6_order() {
+    use crate::MemoryTier;
+    assert_eq!(MemoryTier::Dram as u8, 0);
+    assert_eq!(MemoryTier::Hbm as u8, 1);
+    assert_eq!(MemoryTier::Gddr as u8, 2);
+    assert_eq!(MemoryTier::HostPinned as u8, 3);
+    assert_eq!(MemoryTier::Device as u8, 4);
+    assert_eq!(MemoryTier::Persistent as u8, 5);
+    assert_eq!(MemoryTier::Registers as u8, 6);
+    assert_eq!(MemoryTier::SharedMem as u8, 7);
+    assert_eq!(MemoryTier::Unified as u8, 8);
+    assert_eq!(MemoryTier::Cxl as u8, 9);
+    assert_eq!(MemoryTier::Sram as u8, 10);
+}
+
+#[test]
+fn accelerator_builders_filter_invalid_sentinels() {
+    use crate::{
+        CustomAcceleratorProperties, CustomAcceleratorTopology, GpuDeviceProperties, GpuTopology,
+        LocalityDomainId, MemoryTier, NpuDeviceProperties, NpuTopology, NumaNodeId,
+        TpuDeviceProperties, TpuTopology,
+    };
+
+    let gpu = GpuTopology::from_provider(GpuDeviceProperties {
+        compute_units: None,
+        warp_width: None,
+        max_threads_per_unit: None,
+        registers_per_unit: None,
+        shared_mem_per_unit_bytes: None,
+        l2_bytes: None,
+        memory_tier: MemoryTier::Device,
+        memory_bytes: None,
+    })
+    .with_numa_node(NumaNodeId::INVALID)
+    .with_locality_domain(LocalityDomainId::INVALID);
+    assert_eq!(gpu.numa_node(), None);
+    assert_eq!(gpu.locality_domain(), None);
+
+    let tpu = TpuTopology::from_provider(TpuDeviceProperties {
+        core_count: 0,
+        hbm_bytes_per_core: 0,
+    })
+    .with_numa_node(NumaNodeId::INVALID)
+    .with_locality_domain(LocalityDomainId::INVALID);
+    assert_eq!(tpu.numa_node(), None);
+    assert_eq!(tpu.locality_domain(), None);
+
+    let npu = NpuTopology::from_provider(NpuDeviceProperties {
+        compute_cores: None,
+        matrix_tile_width: None,
+        on_chip_sram_bytes: None,
+        memory_tier: MemoryTier::Unified,
+        memory_bytes: None,
+    })
+    .with_numa_node(NumaNodeId::INVALID)
+    .with_locality_domain(LocalityDomainId::INVALID);
+    assert_eq!(npu.numa_node(), None);
+    assert_eq!(npu.locality_domain(), None);
+
+    let acc = CustomAcceleratorTopology::from_provider(CustomAcceleratorProperties {
+        compute_units: None,
+        on_chip_sram_bytes: None,
+        memory_tier: MemoryTier::Device,
+        memory_bytes: None,
+    })
+    .with_numa_node(NumaNodeId::INVALID)
+    .with_locality_domain(LocalityDomainId::INVALID);
+    assert_eq!(acc.numa_node(), None);
+    assert_eq!(acc.locality_domain(), None);
+}

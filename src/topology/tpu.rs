@@ -34,14 +34,18 @@ impl TpuTopology {
     /// Attach the nearest host NUMA node reported by the OS or driver.
     #[must_use]
     pub const fn with_numa_node(mut self, node: NumaNodeId) -> Self {
-        self.numa_node = Some(node);
+        self.numa_node = if node.is_valid() { Some(node) } else { None };
         self
     }
 
     /// Attach the coarse locality domain reported by the OS or driver.
     #[must_use]
     pub const fn with_locality_domain(mut self, domain: LocalityDomainId) -> Self {
-        self.locality_domain = Some(domain);
+        self.locality_domain = if domain.is_valid() {
+            Some(domain)
+        } else {
+            None
+        };
         self
     }
 

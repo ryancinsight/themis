@@ -60,6 +60,55 @@ fn cores_from_processor_records(bytes: &[u8], logical_processors: usize) -> Opti
     dense_core_ids(&raw)
 }
 
+/// Strictly parses a Linux `thread_siblings_list` value, rejecting empty
+/// tokens, non-digit characters, reversed ranges, out-of-range IDs
+/// (`>= MAX_PROCESSOR_ID`), and lists expanding past `MAX_PROCESSOR_ID`.
+#[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
+fn parse_strict_sibling_list(input: &str) -> Option<Vec<u32>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut cpus = Vec::new();
+    for raw_part in trimmed.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        if let Some((start_s, end_s)) = part.split_once('-') {
+            if start_s.is_empty()
+                || end_s.is_empty()
+                || !start_s.bytes().all(|b| b.is_ascii_digit())
+                || !end_s.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let start = start_s.parse::<u32>().ok()?;
+            let end = end_s.parse::<u32>().ok()?;
+            if start > end || (end as usize) >= MAX_PROCESSOR_ID {
+                return None;
+            }
+            let count = (end - start).checked_add(1)? as usize;
+            if cpus.len().checked_add(count)? > MAX_PROCESSOR_ID {
+                return None;
+            }
+            cpus.extend(start..=end);
+        } else {
+            if !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let id = part.parse::<u32>().ok()?;
+            if (id as usize) >= MAX_PROCESSOR_ID || cpus.len() >= MAX_PROCESSOR_ID {
+                return None;
+            }
+            cpus.push(id);
+        }
+    }
+    cpus.sort_unstable();
+    cpus.dedup();
+    Some(cpus)
+}
+
 /// Assembles per-processor `thread_siblings_list` contents into a core table.
 ///
 /// `lists[n]` is the contents for processor `n`, or `None` when the file is
@@ -80,14 +129,7 @@ fn cores_from_sibling_lists(
     }
     let parsed: Vec<Vec<u32>> = lists
         .iter()
-        .map(|list| {
-            list.map(|list| {
-                let mut siblings = super::parse_cpu_list(list);
-                siblings.sort_unstable();
-                siblings.dedup();
-                siblings
-            })
-        })
+        .map(|list| list.and_then(parse_strict_sibling_list))
         .collect::<Option<Vec<_>>>()?;
     let mut raw = Vec::with_capacity(logical_processors);
     for (processor, siblings) in parsed.iter().enumerate() {
@@ -362,6 +404,11 @@ mod tests {
         fn members_beyond_the_snapshot_are_absent() {
             assert_eq!(cores_from_sibling_lists(&[Some("0,5")], 1), None);
             assert_eq!(cores_from_sibling_lists(&[Some("0")], 2), None);
+            assert_eq!(cores_from_sibling_lists(&[Some("0,32768")], 1), None);
+            assert_eq!(cores_from_sibling_lists(&[Some("0,broken")], 1), None);
+            assert_eq!(cores_from_sibling_lists(&[Some("0,1-0")], 1), None);
+            assert_eq!(cores_from_sibling_lists(&[Some("0,4294967296")], 1), None);
+            assert_eq!(cores_from_sibling_lists(&[Some("0,")], 1), None);
         }
     }
 }

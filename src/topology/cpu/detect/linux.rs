@@ -46,6 +46,17 @@ fn host_processor_span(cpu_root: &Path, processor_node_pairs: &[(u32, NumaNodeId
     span.clamp(1, MAX_PROCESSOR_ID)
 }
 
+fn parse_canonical_node_id(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix("node")?;
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
 fn detect_from(sysfs_root: &Path) -> CpuTopology {
     let nodes_path = sysfs_root.join("node");
     let cpu_root = sysfs_root.join("cpu");
@@ -55,14 +66,20 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         .flatten()
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter_map(|name| name.strip_prefix("node")?.parse::<u32>().ok())
+        .filter_map(|name| parse_canonical_node_id(&name))
         .filter(|&id| (id as usize) < MAX_NUMA_NODE_IDS)
-        .take(MAX_NUMA_NODE_IDS)
         .collect();
     node_ids.sort_unstable();
+    node_ids.dedup();
+    node_ids.truncate(MAX_NUMA_NODE_IDS);
 
     if node_ids.is_empty() {
-        return CpuTopology::single_node(host_processor_span(&cpu_root, &[]));
+        let logical_processors = host_processor_span(&cpu_root, &[]);
+        let mut topology = CpuTopology::single_node(logical_processors);
+        topology.cache_levels = detect_cache_levels_from(&cpu_root);
+        topology.efficiency_classes = detect_efficiency_classes_from(&cpu_root, logical_processors);
+        topology.core_ids = detect_core_ids_from(&cpu_root, logical_processors);
+        return topology;
     }
 
     let mut numa_nodes = Vec::with_capacity(node_ids.len());
@@ -201,5 +218,45 @@ mod tests {
         let topology = detect_from(fixture.path());
         assert_eq!(topology.logical_processors(), 16);
         assert_eq!(topology.processor_to_numa_node(15), Some(NumaNodeId::ZERO));
+    }
+
+    #[test]
+    fn no_numa_fallback_preserves_efficiency_and_smt() {
+        let fixture = TempSysfs::new("nonuma_hybrid");
+        fixture.write("cpu/possible", "0-3\n");
+        for cpu in 0..4 {
+            let cap = if cpu < 2 { "512\n" } else { "1024\n" };
+            fixture.write(&format!("cpu/cpu{cpu}/cpu_capacity"), cap);
+            fixture.write(
+                &format!("cpu/cpu{cpu}/topology/thread_siblings_list"),
+                &format!("{cpu}\n"),
+            );
+        }
+
+        let topology = detect_from(fixture.path());
+        assert_eq!(topology.logical_processors(), 4);
+        assert!(topology
+            .efficiency()
+            .is_some_and(crate::topology::cpu::CpuEfficiencyView::is_hybrid));
+        assert_eq!(
+            topology
+                .smt()
+                .map(crate::topology::cpu::CpuSmtView::physical_core_count),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn noncanonical_node_dir_names_are_ignored() {
+        let fixture = TempSysfs::new("noncanonical_node");
+        fixture.write("cpu/possible", "0-1\n");
+        fixture.write("node/node0/cpulist", "0-1\n");
+        fixture.write("node/node0/distance", "10\n");
+        fixture.write("node/node00/cpulist", "0-1\n");
+        fixture.write("node/node+0/cpulist", "0-1\n");
+
+        let topology = detect_from(fixture.path());
+        assert_eq!(topology.numa_nodes().len(), 1);
+        assert_eq!(topology.numa_nodes()[0].id, NumaNodeId::ZERO);
     }
 }
