@@ -18,11 +18,14 @@ pub struct CpuSmtView<'topology> {
 }
 
 impl<'topology> CpuSmtView<'topology> {
-    pub(super) fn new(cores: &'topology [CoreId]) -> Option<Self> {
-        let highest = cores.iter().max().copied()?;
+    #[inline]
+    pub(super) fn from_cached(
+        cores: &'topology [CoreId],
+        physical_core_count: u32,
+    ) -> Option<Self> {
         Some(Self {
             cores,
-            core_count: usize::try_from(highest.get()).ok()? + 1,
+            core_count: usize::try_from(physical_core_count).ok()?,
         })
     }
 
@@ -125,7 +128,11 @@ impl CpuTopology {
     /// the borrowed snapshot. A host without SMT reports `Some` with one
     /// processor per core; absence means the platform said nothing usable.
     #[must_use]
+    #[inline]
     pub fn smt(&self) -> Option<CpuSmtView<'_>> {
-        CpuSmtView::new(self.core_ids.as_deref()?)
+        let extras = self.extras.as_deref()?;
+        let cores = extras.core_ids.as_deref()?;
+        let core_count = extras.physical_core_count?;
+        CpuSmtView::from_cached(cores, core_count)
     }
 }

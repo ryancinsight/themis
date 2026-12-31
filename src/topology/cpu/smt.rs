@@ -28,11 +28,11 @@ pub(crate) fn detect_core_ids_from(
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_core_ids(logical_processors: usize) -> Option<Box<[CoreId]>> {
-    cores_from_processor_records(
-        &super::efficiency::windows::core_records()?,
-        logical_processors,
-    )
+pub(crate) fn detect_core_ids_from_records(
+    bytes: &[u8],
+    logical_processors: usize,
+) -> Option<Box<[CoreId]>> {
+    cores_from_processor_records(bytes, logical_processors)
 }
 
 /// Assembles Windows `RelationProcessorCore` records into a core table.
@@ -134,16 +134,15 @@ fn cores_from_sibling_lists(
     let mut raw = Vec::with_capacity(logical_processors);
     for (processor, siblings) in parsed.iter().enumerate() {
         let processor = u32::try_from(processor).ok()?;
-        if siblings.is_empty() || !siblings.contains(&processor) {
+        if siblings.is_empty() || siblings.binary_search(&processor).is_err() {
             return None;
         }
-        let mut lowest = processor;
+        let lowest = siblings[0];
         for &sibling in siblings {
             let sibling_list = parsed.get(usize::try_from(sibling).ok()?)?;
             if sibling_list != siblings {
                 return None;
             }
-            lowest = lowest.min(sibling);
         }
         raw.push(lowest);
     }
@@ -180,16 +179,35 @@ mod linux {
         if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
             return None;
         }
-        let lists: Vec<Option<String>> = (0..logical_processors)
-            .map(|processor| {
-                fs::read_to_string(
-                    cpu_root.join(format!("cpu{processor}/topology/thread_siblings_list")),
-                )
-                .ok()
-            })
-            .collect();
-        let lists: Vec<Option<&str>> = lists.iter().map(|list| list.as_deref()).collect();
-        cores_from_sibling_lists(&lists, logical_processors)
+        use std::fmt::Write;
+        let mut path_buf = std::path::PathBuf::with_capacity(64);
+        let mut rel = String::with_capacity(48);
+        let mut parsed = Vec::with_capacity(logical_processors);
+        for processor in 0..logical_processors {
+            rel.clear();
+            let _ = write!(&mut rel, "cpu{processor}/topology/thread_siblings_list");
+            path_buf.clear();
+            path_buf.push(cpu_root);
+            path_buf.push(&rel);
+            let contents = fs::read_to_string(&path_buf).ok()?;
+            parsed.push(super::parse_strict_sibling_list(&contents)?);
+        }
+        let mut raw = Vec::with_capacity(logical_processors);
+        for (processor, siblings) in parsed.iter().enumerate() {
+            let processor = u32::try_from(processor).ok()?;
+            if siblings.is_empty() || siblings.binary_search(&processor).is_err() {
+                return None;
+            }
+            let lowest = siblings[0];
+            for &sibling in siblings {
+                let sibling_list = parsed.get(usize::try_from(sibling).ok()?)?;
+                if sibling_list != siblings {
+                    return None;
+                }
+            }
+            raw.push(lowest);
+        }
+        super::dense_core_ids(&raw)
     }
 }
 

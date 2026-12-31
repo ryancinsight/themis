@@ -52,9 +52,30 @@ impl Mask {
     }
 
     pub(super) fn processors(&self) -> impl Iterator<Item = u32> + '_ {
-        (0u32..)
-            .take(MAX_PROCESSOR_ID)
-            .filter(|processor| self.contains(*processor))
+        struct WordIter<'a> {
+            words: &'a [c_ulong; WORDS],
+            word_index: usize,
+            current: c_ulong,
+        }
+        impl Iterator for WordIter<'_> {
+            type Item = u32;
+            #[inline]
+            fn next(&mut self) -> Option<u32> {
+                while self.current == 0 {
+                    self.current = *self.words.get(self.word_index)?;
+                    self.word_index += 1;
+                }
+                let bit = self.current.trailing_zeros();
+                self.current &= self.current - 1;
+                let word_base = (self.word_index - 1) * WORD_BITS;
+                u32::try_from(word_base).ok()?.checked_add(bit)
+            }
+        }
+        WordIter {
+            words: &self.words,
+            word_index: 0,
+            current: 0,
+        }
     }
 }
 

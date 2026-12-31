@@ -34,7 +34,7 @@ pub(crate) fn parse_cpu_list(cpulist: &str) -> Vec<u32> {
 ///
 /// Source: Linux v6.12 `lib/vsprintf.c`, `bitmap_list_string`.
 pub(super) fn parse_cpu_set(cpulist: &str) -> Option<Vec<u32>> {
-    let mut processors = Vec::with_capacity(64);
+    let mut processors = Vec::new();
     for part in cpulist.trim().split(',') {
         if !part
             .bytes()
