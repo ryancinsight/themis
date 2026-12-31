@@ -14,6 +14,61 @@ use alloc::boxed::Box;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 
+/// Optional platform-discovered CPU metadata boxed out of [`CpuTopology`] so
+/// the inline snapshot stays compact on single-node and minimal platforms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CpuExtras {
+    pub(crate) cache_levels: Option<Box<[CacheLevel]>>,
+    /// Dense efficiency rank per logical processor, indexed by processor id.
+    ///
+    /// Invariant on `Some`: the table has exactly `logical_processors` entries
+    /// and its ranks are the contiguous range `0..distinct_count`. Every
+    /// construction path either satisfies both or stores `None`.
+    pub(crate) efficiency_classes: Option<Box<[EfficiencyClass]>>,
+    /// Cached maximum of `efficiency_classes` (`Some` iff `efficiency_classes` is non-empty).
+    pub(crate) highest_efficiency: Option<EfficiencyClass>,
+    /// Physical core per logical processor, indexed by processor id.
+    ///
+    /// Invariant on `Some`: the table has exactly `logical_processors` entries
+    /// and its ids are the contiguous range `0..core_count`, assigned by
+    /// ascending lowest processor. Every construction path either satisfies
+    /// both or stores `None`.
+    pub(crate) core_ids: Option<Box<[CoreId]>>,
+    /// Cached `max(core_ids) + 1` (`Some` iff `core_ids` is non-empty).
+    pub(crate) physical_core_count: Option<u32>,
+}
+
+impl CpuExtras {
+    #[cfg(any(
+        test,
+        feature = "testing",
+        all(feature = "std", any(target_os = "linux", windows))
+    ))]
+    pub(crate) fn from_parts(
+        cache_levels: Option<Box<[CacheLevel]>>,
+        efficiency_classes: Option<Box<[EfficiencyClass]>>,
+        core_ids: Option<Box<[CoreId]>>,
+    ) -> Option<Box<Self>> {
+        if cache_levels.is_none() && efficiency_classes.is_none() && core_ids.is_none() {
+            return None;
+        }
+        let highest_efficiency = efficiency_classes
+            .as_deref()
+            .and_then(|classes| classes.iter().max().copied());
+        let physical_core_count = core_ids
+            .as_deref()
+            .and_then(|cores| cores.iter().max().copied())
+            .and_then(|highest| highest.get().checked_add(1));
+        Some(Box::new(Self {
+            cache_levels,
+            efficiency_classes,
+            highest_efficiency,
+            core_ids,
+            physical_core_count,
+        }))
+    }
+}
+
 /// CPU topology snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuTopology {
@@ -24,20 +79,7 @@ pub struct CpuTopology {
     pub(crate) node_to_index: Box<[usize]>,
     pub(crate) adjacent_nodes: Box<[NumaNodeId]>,
     pub(crate) logical_processors: usize,
-    pub(crate) cache_levels: Option<Box<[CacheLevel]>>,
-    /// Dense efficiency rank per logical processor, indexed by processor id.
-    ///
-    /// Invariant on `Some`: the table has exactly `logical_processors` entries
-    /// and its ranks are the contiguous range `0..distinct_count`. Every
-    /// construction path either satisfies both or stores `None`.
-    pub(crate) efficiency_classes: Option<Box<[EfficiencyClass]>>,
-    /// Physical core per logical processor, indexed by processor id.
-    ///
-    /// Invariant on `Some`: the table has exactly `logical_processors` entries
-    /// and its ids are the contiguous range `0..core_count`, assigned by
-    /// ascending lowest processor. Every construction path either satisfies
-    /// both or stores `None`.
-    pub(crate) core_ids: Option<Box<[CoreId]>>,
+    pub(crate) extras: Option<Box<CpuExtras>>,
 }
 
 impl CpuTopology {
@@ -68,9 +110,7 @@ impl CpuTopology {
             adjacent_nodes: build_adjacent_nodes(&numa_nodes),
             numa_nodes,
             logical_processors,
-            cache_levels: None,
-            efficiency_classes: None,
-            core_ids: None,
+            extras: None,
         }
     }
 
@@ -122,9 +162,7 @@ impl CpuTopology {
             node_to_index,
             adjacent_nodes,
             logical_processors,
-            cache_levels,
-            efficiency_classes: None,
-            core_ids: None,
+            extras: CpuExtras::from_parts(cache_levels, None, None),
         }
     }
 
@@ -144,7 +182,7 @@ impl CpuTopology {
         mut self,
         efficiency_classes: Option<Box<[EfficiencyClass]>>,
     ) -> Self {
-        if let Some(classes) = efficiency_classes.as_deref() {
+        let highest_efficiency = if let Some(classes) = efficiency_classes.as_deref() {
             assert_eq!(
                 classes.len(),
                 self.logical_processors,
@@ -156,7 +194,8 @@ impl CpuTopology {
             for class in classes {
                 present[usize::from(class.rank())] = true;
             }
-            if let Some(highest) = classes.iter().max() {
+            let highest = classes.iter().max().copied();
+            if let Some(highest) = highest {
                 assert!(
                     present
                         .iter()
@@ -165,8 +204,29 @@ impl CpuTopology {
                     "invariant: efficiency ranks are dense"
                 );
             }
-        }
-        self.efficiency_classes = efficiency_classes;
+            highest
+        } else {
+            None
+        };
+        let mut extras = self.extras.unwrap_or_else(|| {
+            Box::new(CpuExtras {
+                cache_levels: None,
+                efficiency_classes: None,
+                highest_efficiency: None,
+                core_ids: None,
+                physical_core_count: None,
+            })
+        });
+        extras.efficiency_classes = efficiency_classes;
+        extras.highest_efficiency = highest_efficiency;
+        self.extras = if extras.cache_levels.is_none()
+            && extras.efficiency_classes.is_none()
+            && extras.core_ids.is_none()
+        {
+            None
+        } else {
+            Some(extras)
+        };
         self
     }
 
@@ -183,7 +243,7 @@ impl CpuTopology {
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_core_ids_for_test(mut self, core_ids: Option<Box<[CoreId]>>) -> Self {
-        if let Some(cores) = core_ids.as_deref() {
+        let physical_core_count = if let Some(cores) = core_ids.as_deref() {
             assert_eq!(
                 cores.len(),
                 self.logical_processors,
@@ -199,19 +259,42 @@ impl CpuTopology {
                     next += 1;
                 }
             }
-        }
-        self.core_ids = core_ids;
+            (next > 0).then_some(next)
+        } else {
+            None
+        };
+        let mut extras = self.extras.unwrap_or_else(|| {
+            Box::new(CpuExtras {
+                cache_levels: None,
+                efficiency_classes: None,
+                highest_efficiency: None,
+                core_ids: None,
+                physical_core_count: None,
+            })
+        });
+        extras.core_ids = core_ids;
+        extras.physical_core_count = physical_core_count;
+        self.extras = if extras.cache_levels.is_none()
+            && extras.efficiency_classes.is_none()
+            && extras.core_ids.is_none()
+        {
+            None
+        } else {
+            Some(extras)
+        };
         self
     }
 
     /// Returns the snapshot epoch.
     #[must_use]
+    #[inline]
     pub const fn epoch(&self) -> TopologyEpoch {
         self.epoch
     }
 
     /// Returns the NUMA node table.
     #[must_use]
+    #[inline]
     pub fn numa_nodes(&self) -> &[NumaNode] {
         &self.numa_nodes
     }
@@ -228,12 +311,14 @@ impl CpuTopology {
     /// preserve that absence instead of substituting a machine-independent
     /// guess.
     #[must_use]
+    #[inline]
     pub fn cache_levels(&self) -> Option<&[CacheLevel]> {
-        self.cache_levels.as_deref()
+        self.extras.as_deref()?.cache_levels.as_deref()
     }
 
     /// Returns the logical processor count.
     #[must_use]
+    #[inline]
     pub const fn logical_processors(&self) -> usize {
         self.logical_processors
     }
@@ -260,8 +345,9 @@ impl CpuTopology {
     /// `Some` with a single distinct class is a homogeneous host, which is the
     /// common case and is deliberately distinguishable from `None`.
     #[must_use]
+    #[inline]
     pub fn efficiency_classes(&self) -> Option<&[EfficiencyClass]> {
-        self.efficiency_classes.as_deref()
+        self.extras.as_deref()?.efficiency_classes.as_deref()
     }
 
     /// Returns the reported physical core of every logical processor, indexed
@@ -270,8 +356,9 @@ impl CpuTopology {
     /// Prefer [`Self::smt`], which discharges presence once and answers the
     /// sibling questions directly.
     #[must_use]
+    #[inline]
     pub fn core_ids(&self) -> Option<&[CoreId]> {
-        self.core_ids.as_deref()
+        self.extras.as_deref()?.core_ids.as_deref()
     }
 
     /// Returns the efficiency class of one processor.
@@ -280,8 +367,10 @@ impl CpuTopology {
     /// [`Self::efficiency_classes`]) or when the processor is outside this
     /// snapshot.
     #[must_use]
+    #[inline]
     pub fn processor_efficiency_class(&self, processor: u32) -> Option<EfficiencyClass> {
-        self.efficiency()?.processor_class(processor)
+        let classes = self.efficiency_classes()?;
+        classes.get(usize::try_from(processor).ok()?).copied()
     }
 
     /// Returns how many distinct efficiency classes the platform reported.
@@ -393,6 +482,7 @@ impl CpuTopology {
 
     /// Returns the NUMA node for a processor.
     #[must_use]
+    #[inline]
     pub fn processor_to_numa_node(&self, processor: u32) -> Option<NumaNodeId> {
         self.processor_to_node
             .get(processor as usize)
@@ -430,6 +520,7 @@ impl CpuTopology {
     /// synthetic `10`/`20` matrix on read failure. The **Windows** backend
     /// returns the synthetic `10` (local) / `20` (remote).
     #[must_use]
+    #[inline]
     pub fn try_distance(&self, from: NumaNodeId, to: NumaNodeId) -> Option<u32> {
         let (from_index, to_index) = (self.node_index(from)?, self.node_index(to)?);
         let distance = self.numa_nodes.get(from_index).map_or_else(
@@ -461,6 +552,7 @@ impl CpuTopology {
     /// that weight placement by distance must treat a Windows result as a
     /// two-tier local/remote hint, not a measured latency.
     #[must_use]
+    #[inline]
     pub fn distance(&self, from: NumaNodeId, to: NumaNodeId) -> u32 {
         self.try_distance(from, to).unwrap_or(if from == to {
             LOCAL_DISTANCE
@@ -471,6 +563,7 @@ impl CpuTopology {
 
     /// Returns the compact topology index for a NUMA node ID.
     #[must_use]
+    #[inline]
     pub fn node_index(&self, node_id: NumaNodeId) -> Option<usize> {
         self.node_to_index
             .get(node_id.index())
@@ -480,6 +573,7 @@ impl CpuTopology {
 
     /// Returns adjacent nodes sorted by distance.
     #[must_use]
+    #[inline]
     pub fn adjacent_nodes(&self, node_id: NumaNodeId) -> &[NumaNodeId] {
         if let Some(index) = self.node_index(node_id) {
             let node_count = self.numa_nodes.len();

@@ -42,6 +42,10 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
     cpu_paths.sort_unstable_by_key(|(processor, _)| *processor);
 
     let mut levels = Vec::with_capacity(8);
+    let max_cpu = cpu_paths
+        .last()
+        .map_or(0, |(processor, _)| processor.saturating_add(1));
+    let mut seen_levels = vec![0u8; max_cpu];
     for (processor, cpu_path) in cpu_paths {
         let cache_path = cpu_path.join("cache");
         let Ok(indices) = fs::read_dir(cache_path) else {
@@ -61,7 +65,11 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             let Some(level) = read_level(&index_path) else {
                 continue;
             };
-            if records_cache_of(&levels, level, processor) {
+            let level_bit = 1u8 << level;
+            if seen_levels
+                .get(processor)
+                .is_some_and(|bits| bits & level_bit != 0)
+            {
                 continue;
             }
             let Some(size_bytes) = read_cache_size(&index_path) else {
@@ -74,18 +82,35 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
                 continue;
             };
             let line_bytes = read_positive_usize(index_path.join("coherency_line_size"));
+            let mut had_overlap = false;
+            for &member in &shared_processors {
+                if let Some(bits) = seen_levels.get(member as usize) {
+                    if bits & level_bit != 0 {
+                        had_overlap = true;
+                        break;
+                    }
+                }
+            }
             let candidate = CacheLevel {
                 level,
                 size_bytes,
                 line_bytes,
                 shared_processors,
             };
-            if !levels
-                .iter()
-                .any(|existing: &CacheLevel| existing == &candidate)
-            {
+            let is_duplicate = had_overlap
+                && levels
+                    .iter()
+                    .any(|existing: &CacheLevel| existing == &candidate);
+            if !is_duplicate {
                 if levels.len() >= MAX_CACHE_LEVELS {
                     return None;
+                }
+                for &member in &candidate.shared_processors {
+                    let member_idx = member as usize;
+                    if member_idx >= seen_levels.len() {
+                        seen_levels.resize(member_idx + 1, 0);
+                    }
+                    seen_levels[member_idx] |= level_bit;
                 }
                 levels.push(candidate);
             }
@@ -93,20 +118,6 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
     }
 
     (!levels.is_empty()).then(|| levels.into_boxed_slice())
-}
-
-/// Whether `levels` already holds the cache `processor` uses at `level`.
-///
-/// Every processor sharing a cache repeats its whole record under its own
-/// directory. A core has one data-holding cache per level, so a recorded one
-/// that names `processor` is that record, and the rest of its files need not be
-/// read. Sharing lists are ascending ([`parse_cpu_set`]).
-fn records_cache_of(levels: &[CacheLevel], level: u32, processor: usize) -> bool {
-    u32::try_from(processor).is_ok_and(|processor| {
-        levels.iter().any(|recorded| {
-            recorded.level == level && recorded.shared_processors.binary_search(&processor).is_ok()
-        })
-    })
 }
 
 fn read_level(index_path: &Path) -> Option<u32> {

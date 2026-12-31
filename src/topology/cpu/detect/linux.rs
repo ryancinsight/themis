@@ -61,20 +61,16 @@ fn parse_canonical_node_id(name: &str) -> Option<u32> {
 
 fn parse_distance_row(value: &str, node_ids: &[u32], from_index: usize) -> Vec<u32> {
     let fallback = || build_default_distance_row(node_ids.len(), from_index).into_vec();
-    let tokens: Vec<&str> = value.split_whitespace().collect();
-    if tokens.is_empty() || tokens.len() > MAX_NUMA_NODE_IDS {
-        return fallback();
-    }
     let max_node_span = node_ids
         .iter()
         .copied()
         .max()
         .and_then(|id| usize::try_from(id).ok()?.checked_add(1));
-    if tokens.len() != node_ids.len() && Some(tokens.len()) != max_node_span {
-        return fallback();
-    }
-    let mut distances = Vec::with_capacity(tokens.len());
-    for token in tokens {
+    let mut distances = Vec::with_capacity(node_ids.len());
+    for token in value.split_whitespace() {
+        if distances.len() >= MAX_NUMA_NODE_IDS {
+            return fallback();
+        }
         if !token.bytes().all(|b| b.is_ascii_digit()) || (token.len() > 1 && token.starts_with('0'))
         {
             return fallback();
@@ -83,6 +79,11 @@ fn parse_distance_row(value: &str, node_ids: &[u32], from_index: usize) -> Vec<u
             return fallback();
         };
         distances.push(distance);
+    }
+    if distances.is_empty()
+        || (distances.len() != node_ids.len() && Some(distances.len()) != max_node_span)
+    {
+        return fallback();
     }
     distances
 }
@@ -113,15 +114,17 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     if node_ids.is_empty() {
         let logical_processors = host_processor_span(&cpu_root, &[]);
         let mut topology = CpuTopology::single_node(logical_processors);
-        topology.cache_levels = detect_cache_levels_from(&cpu_root);
-        topology.efficiency_classes = detect_efficiency_classes_from(&cpu_root, logical_processors);
-        topology.core_ids = detect_core_ids_from(&cpu_root, logical_processors);
+        topology.extras = super::super::topology::CpuExtras::from_parts(
+            detect_cache_levels_from(&cpu_root),
+            detect_efficiency_classes_from(&cpu_root, logical_processors),
+            detect_core_ids_from(&cpu_root, logical_processors),
+        );
         return topology;
     }
 
     let mut numa_nodes = Vec::with_capacity(node_ids.len());
     let mut processor_node_pairs = Vec::new();
-    let mut claimed = vec![false; MAX_PROCESSOR_ID];
+    let mut claimed = [0u64; MAX_PROCESSOR_ID / 64];
 
     for (from_index, node_id_raw) in node_ids.iter().enumerate() {
         let node_id = NumaNodeId::new(*node_id_raw);
@@ -136,13 +139,14 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
             let Ok(idx) = usize::try_from(processor) else {
                 return false;
             };
-            let Some(slot) = claimed.get_mut(idx) else {
+            let Some(word) = claimed.get_mut(idx / 64) else {
                 return false;
             };
-            if *slot {
+            let bit = 1u64 << (idx % 64);
+            if *word & bit != 0 {
                 return false;
             }
-            *slot = true;
+            *word |= bit;
             true
         });
 
@@ -175,9 +179,11 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         processor_to_node,
         adjacent_nodes,
         logical_processors,
-        cache_levels: detect_cache_levels_from(&cpu_root),
-        efficiency_classes: detect_efficiency_classes_from(&cpu_root, logical_processors),
-        core_ids: detect_core_ids_from(&cpu_root, logical_processors),
+        extras: super::super::topology::CpuExtras::from_parts(
+            detect_cache_levels_from(&cpu_root),
+            detect_efficiency_classes_from(&cpu_root, logical_processors),
+            detect_core_ids_from(&cpu_root, logical_processors),
+        ),
     }
 }
 

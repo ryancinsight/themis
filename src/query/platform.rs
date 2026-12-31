@@ -75,12 +75,83 @@ fn within_processor_bound(processor: u32) -> bool {
 #[cfg(all(target_os = "linux", not(miri)))]
 #[inline(never)]
 fn query_os(scope: ProbeScope) -> Option<RawLocality> {
+    #[cfg(any(target_env = "gnu", target_env = "musl"))]
+    if matches!(scope, ProbeScope::ProcessorOnly) {
+        // `sched_getcpu` is exported by both glibc and musl and executes in
+        // userspace via the Linux vDSO / `rseq` instead of trapping into the
+        // kernel via `SYS_getcpu`.
+        //
+        // SAFETY: `sched_getcpu` takes no pointers and returns a non-negative
+        // CPU id or `-1` on error.
+        let cpu = unsafe { libc::sched_getcpu() };
+        if cpu < 0 {
+            return None;
+        }
+        let cpu = u32::try_from(cpu).ok()?;
+        return within_processor_bound(cpu).then_some(RawLocality {
+            processor: cpu,
+            node: None,
+        });
+    }
+
     let mut cpu = 0u32;
     let mut node = 0u32;
     let node_out = match scope {
         ProbeScope::ProcessorOnly => core::ptr::null_mut(),
         ProbeScope::ProcessorAndNode => core::ptr::addr_of_mut!(node),
     };
+
+    #[cfg(all(target_env = "gnu", not(target_feature = "crt-static")))]
+    let status = {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        type GetcpuFn =
+            unsafe extern "C" fn(*mut u32, *mut u32, *mut core::ffi::c_void) -> core::ffi::c_int;
+        const UNAVAILABLE: usize = 1;
+        static GETCPU_FN: AtomicUsize = AtomicUsize::new(0);
+
+        let mut addr = GETCPU_FN.load(Ordering::Relaxed);
+        if addr == 0 {
+            // SAFETY: `RTLD_DEFAULT` and a NUL-terminated static symbol name
+            // are valid arguments to `dlsym`; failure returns null.
+            let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"getcpu".as_ptr()) };
+            addr = if sym.is_null() {
+                UNAVAILABLE
+            } else {
+                sym as usize
+            };
+            GETCPU_FN.store(addr, Ordering::Relaxed);
+        }
+        if addr == UNAVAILABLE {
+            // SAFETY: `SYS_getcpu` takes `(unsigned *cpu, unsigned *node,
+            // struct getcpu_cache *unused)`. `cpu` and `node_out` are valid,
+            // aligned locals (or null); the third argument is ignored since
+            // Linux 2.6.24.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_getcpu,
+                    core::ptr::addr_of_mut!(cpu),
+                    node_out,
+                    core::ptr::null_mut::<core::ffi::c_void>(),
+                )
+            }
+        } else {
+            // SAFETY: `addr` was returned by `dlsym(RTLD_DEFAULT, "getcpu")`,
+            // which matches glibc's `int getcpu(unsigned *cpu, unsigned *node,
+            // struct getcpu_cache *tcache)` signature and routes through vDSO.
+            // `cpu` and `node_out` are valid, aligned locals (or null for
+            // `node_out`).
+            let getcpu: GetcpuFn = unsafe { core::mem::transmute(addr) };
+            unsafe {
+                core::ffi::c_long::from(getcpu(
+                    core::ptr::addr_of_mut!(cpu),
+                    node_out,
+                    core::ptr::null_mut(),
+                ))
+            }
+        }
+    };
+
+    #[cfg(not(all(target_env = "gnu", not(target_feature = "crt-static"))))]
     // The kernel entry point, not a libc `getcpu` wrapper: musl exports
     // none (its `sched_getcpu` reads the vDSO or issues this syscall
     // internally and reports no node), so a library declaring `getcpu`

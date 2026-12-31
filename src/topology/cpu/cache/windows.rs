@@ -2,8 +2,6 @@
 
 use crate::topology::types::CacheLevel;
 use crate::topology::MAX_PROCESSOR_ID;
-#[cfg(windows)]
-use std::ffi::c_void;
 
 #[cfg(windows)]
 const RELATION_CACHE: u32 = 2;
@@ -25,69 +23,17 @@ const MAX_GROUPS: usize = 64;
 #[cfg(windows)]
 const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 
-// SAFETY: the declarations match the Win32 signatures for these entry points
-// (`GetLogicalProcessorInformationEx`, `winnt.h`): `u32` relationship code,
-// caller-provided output buffer, in/out length pointer, `BOOL` result. A
-// mismatched signature here would corrupt the stack at every call site.
-#[cfg(windows)]
-extern "system" {
-    fn GetLogicalProcessorInformationEx(
-        relationship_type: u32,
-        buffer: *mut c_void,
-        returned_length: *mut u32,
-    ) -> i32;
-}
-
 #[cfg(windows)]
 pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
-    let mut returned_length = 0u32;
-    // SAFETY: The null buffer and valid output length pointer request the
-    // required byte count without writing through the buffer pointer.
-    let first_call = unsafe {
-        GetLogicalProcessorInformationEx(
-            RELATION_CACHE,
-            core::ptr::null_mut(),
-            core::ptr::addr_of_mut!(returned_length),
-        )
-    };
-    if first_call != 0 {
-        return None;
-    }
-    let buffer_length = usize::try_from(returned_length).ok()?;
-    if buffer_length == 0 || buffer_length > MAX_BUFFER_BYTES {
-        return None;
-    }
-
-    let mut words = vec![0u64; buffer_length.div_ceil(8)];
-    // SAFETY: `words` is 8-byte aligned and writable for at least
-    // `buffer_length` bytes, and the API was queried immediately above for this
-    // exact relationship and capacity.
-    let second_call = unsafe {
-        GetLogicalProcessorInformationEx(
-            RELATION_CACHE,
-            words.as_mut_ptr().cast(),
-            core::ptr::addr_of_mut!(returned_length),
-        )
-    };
-    if second_call == 0 {
-        return None;
-    }
-    let used = usize::try_from(returned_length).ok()?;
-    if used > buffer_length {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(used);
-    for word in &words {
-        bytes.extend_from_slice(&word.to_ne_bytes());
-    }
-    bytes.truncate(used);
-    parse_records(&bytes)
+    let buf = crate::topology::cpu::detect::windows::query_logical_processor_info(RELATION_CACHE)?;
+    parse_records(buf.as_bytes())
 }
 
 #[cfg(windows)]
 fn parse_records(bytes: &[u8]) -> Option<Box<[CacheLevel]>> {
     let mut offset = 0usize;
     let mut levels = Vec::with_capacity(8);
+    let mut seen_levels: Vec<u8> = Vec::new();
     while offset < bytes.len() {
         let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
         let record_size =
@@ -100,10 +46,29 @@ fn parse_records(bytes: &[u8]) -> Option<Box<[CacheLevel]>> {
         if relationship == RELATION_CACHE {
             let record = bytes.get(offset..offset + record_size)?;
             if let Some(level) = parse_cache_record(record) {
-                if !levels
-                    .iter()
-                    .any(|existing: &CacheLevel| existing == &level)
-                {
+                let level_bit = 1u8 << level.level;
+                let mut had_overlap = false;
+                for &member in &level.shared_processors {
+                    if seen_levels
+                        .get(member as usize)
+                        .is_some_and(|bits| bits & level_bit != 0)
+                    {
+                        had_overlap = true;
+                        break;
+                    }
+                }
+                let is_duplicate = had_overlap
+                    && levels
+                        .iter()
+                        .any(|existing: &CacheLevel| existing == &level);
+                if !is_duplicate {
+                    for &member in &level.shared_processors {
+                        let member_idx = member as usize;
+                        if member_idx >= seen_levels.len() {
+                            seen_levels.resize(member_idx + 1, 0);
+                        }
+                        seen_levels[member_idx] |= level_bit;
+                    }
                     levels.push(level);
                 }
             }

@@ -32,10 +32,10 @@ pub use binding::{
 #[cfg(all(feature = "std", windows))]
 pub(crate) use cache::detect_cache_levels;
 #[cfg(all(feature = "std", windows))]
-pub(crate) use efficiency::detect_efficiency_classes;
+pub(crate) use efficiency::detect_efficiency_classes_from_records;
 pub use efficiency_view::{CpuEfficiencyView, EfficiencyTier};
 #[cfg(all(feature = "std", windows))]
-pub(crate) use smt::detect_core_ids;
+pub(crate) use smt::detect_core_ids_from_records;
 pub use smt_view::CpuSmtView;
 pub use tables::{build_adjacent_nodes, build_node_to_index};
 // Integration tests consume the library without cfg(test). The explicit

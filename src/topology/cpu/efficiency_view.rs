@@ -67,9 +67,12 @@ pub struct CpuEfficiencyView<'topology> {
 }
 
 impl<'topology> CpuEfficiencyView<'topology> {
-    pub(super) fn new(classes: &'topology [EfficiencyClass]) -> Option<Self> {
-        let highest = classes.iter().max().copied()?;
-        Some(Self { classes, highest })
+    #[inline]
+    pub(super) const fn from_cached(
+        classes: &'topology [EfficiencyClass],
+        highest: EfficiencyClass,
+    ) -> Self {
+        Self { classes, highest }
     }
 
     /// Returns the per-processor dense efficiency ranks.
@@ -185,7 +188,11 @@ impl CpuTopology {
     /// operations on the borrowed snapshot. Windows additionally exposes
     /// group-aware native affinity masks through the returned view.
     #[must_use]
+    #[inline]
     pub fn efficiency(&self) -> Option<CpuEfficiencyView<'_>> {
-        CpuEfficiencyView::new(self.efficiency_classes.as_deref()?)
+        let extras = self.extras.as_deref()?;
+        let classes = extras.efficiency_classes.as_deref()?;
+        let highest = extras.highest_efficiency?;
+        Some(CpuEfficiencyView::from_cached(classes, highest))
     }
 }

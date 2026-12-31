@@ -3,8 +3,8 @@
 #[cfg(windows)]
 use super::super::{
     build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
-    detect_cache_levels, detect_core_ids, detect_efficiency_classes, logical_processor_count,
-    CpuTopology,
+    detect_cache_levels, detect_core_ids_from_records, detect_efficiency_classes_from_records,
+    logical_processor_count, CpuTopology,
 };
 #[cfg(windows)]
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
@@ -125,15 +125,17 @@ pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
         }
     }
 
-    let mut claimed = vec![false; MAX_PROCESSOR_ID];
+    let mut claimed = [0u64; MAX_PROCESSOR_ID / 64];
     let mut resolved = Vec::with_capacity(nodes.len());
     for (node_id, mut processors) in nodes {
         processors.retain(|&processor| {
             let idx = processor as usize;
-            if claimed[idx] {
+            let word = &mut claimed[idx / 64];
+            let bit = 1u64 << (idx % 64);
+            if *word & bit != 0 {
                 return false;
             }
-            claimed[idx] = true;
+            *word |= bit;
             true
         });
         if !processors.is_empty() {
@@ -144,8 +146,28 @@ pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
     (!resolved.is_empty()).then_some(resolved)
 }
 
+/// 8-byte aligned Win32 reply buffer exposing the initialized prefix directly
+/// without allocating and copying into a second `Vec<u8>`.
 #[cfg(windows)]
-fn query_numa_records(relationship: u32) -> Option<Vec<u8>> {
+pub(in crate::topology::cpu) struct AlignedQueryBuffer {
+    words: Vec<u64>,
+    len: usize,
+}
+
+#[cfg(windows)]
+impl AlignedQueryBuffer {
+    #[inline]
+    pub(in crate::topology::cpu) fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `words` is a live `Vec<u64>` (fully initialized, no padding),
+        // and `query_logical_processor_info` guarantees `self.len <= self.words.len() * 8`.
+        unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.len) }
+    }
+}
+
+#[cfg(windows)]
+pub(in crate::topology::cpu) fn query_logical_processor_info(
+    relationship: u32,
+) -> Option<AlignedQueryBuffer> {
     // SAFETY: Matches the Win32 signature for `GetLogicalProcessorInformationEx`
     // in `winnt.h`: `LOGICAL_PROCESSOR_RELATIONSHIP` (`u32`), output buffer
     // pointer, in/out `PDWORD`, `BOOL` return value.
@@ -191,21 +213,28 @@ fn query_numa_records(relationship: u32) -> Option<Vec<u8>> {
     if used > buffer_length {
         return None;
     }
-    let mut buffer = Vec::with_capacity(used);
-    for word in &words {
-        buffer.extend_from_slice(&word.to_ne_bytes());
-    }
-    buffer.truncate(used);
-    Some(buffer)
+    Some(AlignedQueryBuffer { words, len: used })
+}
+
+#[cfg(windows)]
+fn build_extras(logical_processors: usize) -> Option<Box<super::super::topology::CpuExtras>> {
+    let cache_levels = detect_cache_levels(logical_processors);
+    let (efficiency_classes, core_ids) =
+        super::super::efficiency::windows::core_records().map_or((None, None), |buf| {
+            let bytes = buf.as_bytes();
+            (
+                detect_efficiency_classes_from_records(bytes, logical_processors),
+                detect_core_ids_from_records(bytes, logical_processors),
+            )
+        });
+    super::super::topology::CpuExtras::from_parts(cache_levels, efficiency_classes, core_ids)
 }
 
 #[cfg(windows)]
 fn single_node_with_metadata(logical_processors: usize) -> CpuTopology {
     let count = logical_processors.clamp(1, MAX_PROCESSOR_ID);
     let mut topology = CpuTopology::single_node(count);
-    topology.cache_levels = detect_cache_levels(count);
-    topology.efficiency_classes = detect_efficiency_classes(count);
-    topology.core_ids = detect_core_ids(count);
+    topology.extras = build_extras(count);
     topology
 }
 
@@ -219,10 +248,11 @@ fn single_node_with_metadata(logical_processors: usize) -> CpuTopology {
     reason = "platform detect backends share the Option-returning contract of CpuTopology::detect"
 )]
 pub(super) fn detect() -> Option<CpuTopology> {
-    let parsed = query_numa_records(RELATION_NUMA_NODE_EX)
-        .and_then(|bytes| parse_numa_nodes(&bytes))
+    let parsed = query_logical_processor_info(RELATION_NUMA_NODE_EX)
+        .and_then(|buf| parse_numa_nodes(buf.as_bytes()))
         .or_else(|| {
-            query_numa_records(RELATION_NUMA_NODE).and_then(|bytes| parse_numa_nodes(&bytes))
+            query_logical_processor_info(RELATION_NUMA_NODE)
+                .and_then(|buf| parse_numa_nodes(buf.as_bytes()))
         });
 
     let Some(nodes) = parsed else {
@@ -256,9 +286,7 @@ pub(super) fn detect() -> Option<CpuTopology> {
         numa_nodes: numa_nodes.into_boxed_slice(),
         processor_to_node: build_processor_to_node(logical_processors, &processor_node_pairs),
         logical_processors,
-        cache_levels: detect_cache_levels(logical_processors),
-        efficiency_classes: detect_efficiency_classes(logical_processors),
-        core_ids: detect_core_ids(logical_processors),
+        extras: build_extras(logical_processors),
     })
 }
 

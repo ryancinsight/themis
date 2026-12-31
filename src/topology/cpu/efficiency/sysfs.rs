@@ -68,6 +68,7 @@ pub(super) fn capacities_from_cpu_types(
 /// `capacity_files[i]` is the `cpuN/cpu_capacity` content for processor `i`, or
 /// `None` when that file is absent. Returns `None` unless every processor
 /// reports a positive capacity — the same total-coverage rule as above.
+#[cfg(test)]
 pub(super) fn capacities_from_cpu_capacity(capacity_files: &[Option<&str>]) -> Option<Vec<u32>> {
     if capacity_files.is_empty() {
         return None;

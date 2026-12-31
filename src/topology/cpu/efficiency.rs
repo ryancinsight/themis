@@ -42,10 +42,11 @@ pub(crate) fn detect_efficiency_classes_from(
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_efficiency_classes(
+pub(crate) fn detect_efficiency_classes_from_records(
+    bytes: &[u8],
     logical_processors: usize,
 ) -> Option<Box<[EfficiencyClass]>> {
-    windows::detect(logical_processors)
+    classes_from_processor_records(bytes, logical_processors)
 }
 
 /// Ranks raw per-processor capability values into a class table.

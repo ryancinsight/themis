@@ -12,8 +12,8 @@ use crate::law::{LocalityDomainId, MemoryTier, NumaNodeId, TopologyEpoch};
 pub struct CustomAcceleratorTopology {
     epoch: TopologyEpoch,
     properties: CustomAcceleratorProperties,
-    numa_node: Option<NumaNodeId>,
-    locality_domain: Option<LocalityDomainId>,
+    numa_node: NumaNodeId,
+    locality_domain: LocalityDomainId,
 }
 
 impl CustomAcceleratorTopology {
@@ -23,15 +23,19 @@ impl CustomAcceleratorTopology {
         Self {
             epoch: TopologyEpoch::INITIAL,
             properties,
-            numa_node: None,
-            locality_domain: None,
+            numa_node: NumaNodeId::INVALID,
+            locality_domain: LocalityDomainId::INVALID,
         }
     }
 
     /// Attach the nearest host NUMA node reported by the OS or driver.
     #[must_use]
     pub const fn with_numa_node(mut self, node: NumaNodeId) -> Self {
-        self.numa_node = if node.is_valid() { Some(node) } else { None };
+        self.numa_node = if node.is_valid() {
+            node
+        } else {
+            NumaNodeId::INVALID
+        };
         self
     }
 
@@ -39,9 +43,9 @@ impl CustomAcceleratorTopology {
     #[must_use]
     pub const fn with_locality_domain(mut self, domain: LocalityDomainId) -> Self {
         self.locality_domain = if domain.is_valid() {
-            Some(domain)
+            domain
         } else {
-            None
+            LocalityDomainId::INVALID
         };
         self
     }
@@ -85,14 +89,22 @@ impl CustomAcceleratorTopology {
     #[must_use]
     #[inline]
     pub const fn numa_node(&self) -> Option<NumaNodeId> {
-        self.numa_node
+        if self.numa_node.is_valid() {
+            Some(self.numa_node)
+        } else {
+            None
+        }
     }
 
     /// Coarse locality domain, when reported.
     #[must_use]
     #[inline]
     pub const fn locality_domain(&self) -> Option<LocalityDomainId> {
-        self.locality_domain
+        if self.locality_domain.is_valid() {
+            Some(self.locality_domain)
+        } else {
+            None
+        }
     }
 }
 
@@ -256,6 +268,17 @@ impl AcceleratorTopology {
 mod tests {
     use super::*;
     use crate::topology::types::{GpuDeviceProperties, NpuDeviceProperties, TpuDeviceProperties};
+
+    #[test]
+    fn accelerator_snapshot_layouts_stay_compact() {
+        use core::mem::size_of;
+        assert!(size_of::<TpuTopology>() <= 32);
+        assert!(size_of::<CustomAcceleratorTopology>() <= 40);
+        assert!(size_of::<NpuTopology>() <= 48);
+        assert!(size_of::<GpuTopology>() <= 64);
+        assert!(size_of::<CpuTopology>() <= 88);
+        assert!(size_of::<AcceleratorTopology>() <= 96);
+    }
 
     #[test]
     fn accelerator_topology_wraps_all_classes_and_locality() {

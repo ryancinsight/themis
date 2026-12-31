@@ -108,9 +108,26 @@ impl Mask {
     }
 
     pub(super) fn processors(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..usize::BITS)
-            .filter(|bit| self.mask >> bit & 1 == 1)
-            .map(|bit| u32::from(self.group) * PROCESSORS_PER_GROUP + bit)
+        struct BitIter {
+            base: u32,
+            remaining: usize,
+        }
+        impl Iterator for BitIter {
+            type Item = u32;
+            #[inline]
+            fn next(&mut self) -> Option<u32> {
+                if self.remaining == 0 {
+                    return None;
+                }
+                let bit = self.remaining.trailing_zeros();
+                self.remaining &= self.remaining - 1;
+                Some(self.base + bit)
+            }
+        }
+        BitIter {
+            base: u32::from(self.group) * PROCESSORS_PER_GROUP,
+            remaining: self.mask,
+        }
     }
 }
 
@@ -178,30 +195,29 @@ struct AlignedReply([u8; REPLY_BYTES]);
 
 /// The `ActiveProcessorMask` of `group`, or `NoActiveProcessor` for a group
 /// the host does not have.
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "the 24 608-byte reply bound keeps restore allocation-free (ADR 0006)"
-)]
 fn active_mask(group: u16) -> Result<usize, BindError> {
     let truncated = BindError::Os {
         code: ERROR_BAD_LENGTH,
     };
-    let mut reply = AlignedReply([0u8; REPLY_BYTES]);
+    let mut reply = core::mem::MaybeUninit::<AlignedReply>::uninit();
     let mut length = u32::try_from(REPLY_BYTES).map_err(|_| truncated)?;
-    // SAFETY: `reply` is a live, 8-byte aligned, initialized buffer of exactly
-    // `length` bytes, `length` is a valid in/out pointer, and the call writes
-    // only within the advertised length, failing with `ERROR_INSUFFICIENT_BUFFER`
-    // otherwise.
+    // SAFETY: `reply` is a live, 8-byte aligned buffer of exactly `length`
+    // bytes, `length` is a valid in/out pointer, and on success Win32
+    // initializes the first `length` bytes (failing with
+    // `ERROR_INSUFFICIENT_BUFFER` otherwise).
     let succeeded = unsafe {
-        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.0.as_mut_ptr().cast(), &mut length)
+        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.as_mut_ptr().cast(), &mut length)
     };
     if succeeded == 0 {
         return Err(win32_error());
     }
-    let written = usize::try_from(length)
-        .ok()
-        .and_then(|len| reply.0.get(..len))
-        .ok_or(truncated)?;
+    let len = usize::try_from(length).ok().ok_or(truncated)?;
+    if len > REPLY_BYTES {
+        return Err(truncated);
+    }
+    // SAFETY: `succeeded != 0` guarantees Win32 initialized the first `len`
+    // bytes of `reply`, and we just checked `len <= REPLY_BYTES`.
+    let written = unsafe { core::slice::from_raw_parts(reply.as_ptr().cast::<u8>(), len) };
     let relationship = written
         .get(..4)
         .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
