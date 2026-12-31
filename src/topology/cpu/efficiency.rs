@@ -72,11 +72,8 @@ fn classes_from_capacities(
 ///
 /// Returns `None` when the walk fails, when two records disagree about one
 /// processor's class, or when the records do not cover exactly
-/// `0..logical_processors`. Incomplete coverage is the multi-group case: this
-/// crate numbers processors `group * 64 + bit`, and the Windows NUMA backend
-/// that establishes `logical_processors` reads a single `GROUP_AFFINITY` per
-/// node, so on a host whose groups the two APIs enumerate differently the class
-/// table would be keyed by ids the rest of the snapshot does not use. Absence
+/// `0..logical_processors` (for example, if a host reports an incomplete core
+/// table or a different processor numbering than the NUMA backend). Absence
 /// there is the wrong answer withheld.
 #[cfg(any(test, windows))]
 fn classes_from_processor_records(

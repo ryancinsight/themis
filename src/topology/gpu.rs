@@ -134,8 +134,9 @@ impl GpuTopology {
     }
 
     /// Total resident warps at theoretical full occupancy:
-    /// `compute_units · max_threads_per_unit / warp_width`, when all three
-    /// capacities are reported.
+    /// `compute_units · floor(max_threads_per_unit / warp_width)`, when all
+    /// three capacities are reported. Warps cannot span compute units, so
+    /// sub-warp remainder threads on each unit are discarded.
     #[must_use]
     #[inline]
     pub const fn max_resident_warps(&self) -> Option<u64> {
@@ -145,7 +146,7 @@ impl GpuTopology {
             self.properties.warp_width,
         ) {
             (Some(units), Some(threads), Some(width)) => {
-                Some((units.get() as u64) * (threads.get() as u64) / (width.get() as u64))
+                Some((units.get() as u64) * ((threads.get() / width.get()) as u64))
             }
             _ => None,
         }

@@ -1,5 +1,8 @@
 //! CPU topology snapshot and accessors.
 
+#[cfg(all(windows, not(target_pointer_width = "64")))]
+compile_error!("themis-topology supports 64-bit Windows targets only");
+
 #[cfg(windows)]
 mod affinity;
 mod binding;

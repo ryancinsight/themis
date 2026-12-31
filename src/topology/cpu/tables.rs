@@ -52,7 +52,8 @@ pub fn build_default_distance_row(node_count: usize, from_index: usize) -> Box<[
 ///
 /// # Panics
 ///
-/// Panics if the resolved table length exceeds the 32768-processor hard cap.
+/// Panics if the resolved table length exceeds the 32768-processor hard cap,
+/// or if two entries in `mappings` assign the same processor.
 #[cfg(any(
     test,
     feature = "testing",
@@ -79,7 +80,12 @@ pub fn build_processor_to_node(
     let len = logical_processors.max(max_processor + 1).max(1);
     let mut processor_to_node = vec![NumaNodeId::INVALID; len];
     for (processor, node) in mappings {
-        processor_to_node[*processor as usize] = *node;
+        let idx = *processor as usize;
+        assert!(
+            processor_to_node[idx] == NumaNodeId::INVALID,
+            "invariant check failed: duplicate processor id {processor} assigned to multiple NUMA nodes"
+        );
+        processor_to_node[idx] = *node;
     }
     processor_to_node.into_boxed_slice()
 }

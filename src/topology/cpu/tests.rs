@@ -327,3 +327,83 @@ fn detected_efficiency_classes_satisfy_their_invariants() {
         performance
     );
 }
+
+#[test]
+fn try_distance_distinguishes_absent_nodes_while_distance_falls_back() {
+    use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+    use crate::topology::types::NumaNode;
+
+    let nodes = vec![
+        NumaNode {
+            id: NumaNodeId::new(0),
+            processors: vec![0, 1].into_boxed_slice(),
+            distances: vec![10, 32].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+        NumaNode {
+            id: NumaNodeId::new(2),
+            processors: vec![2, 3].into_boxed_slice(),
+            distances: vec![32, 10].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+    ]
+    .into_boxed_slice();
+    let p2n = super::build_processor_to_node(
+        4,
+        &[
+            (0, NumaNodeId::new(0)),
+            (1, NumaNodeId::new(0)),
+            (2, NumaNodeId::new(2)),
+            (3, NumaNodeId::new(2)),
+        ],
+    );
+    let topology = CpuTopology::new_for_test(TopologyEpoch::INITIAL, nodes, p2n, 4, None);
+
+    let n0 = NumaNodeId::new(0);
+    let n2 = NumaNodeId::new(2);
+    let ghost = NumaNodeId::new(9);
+
+    assert_eq!(topology.try_distance(n0, n0), Some(10));
+    assert_eq!(topology.try_distance(n0, n2), Some(32));
+    assert_eq!(topology.try_distance(n2, n0), Some(32));
+    assert_eq!(topology.try_distance(ghost, ghost), None);
+    assert_eq!(topology.try_distance(n0, ghost), None);
+    assert_eq!(topology.try_distance(ghost, n0), None);
+
+    assert_eq!(topology.distance(n0, n2), 32);
+    assert_eq!(topology.distance(ghost, ghost), super::LOCAL_DISTANCE);
+    assert_eq!(topology.distance(n0, ghost), super::REMOTE_DISTANCE);
+    assert_eq!(topology.distance(ghost, n0), super::REMOTE_DISTANCE);
+}
+
+#[test]
+#[should_panic(expected = "duplicate processor id 1")]
+fn build_processor_to_node_rejects_duplicate_processor() {
+    use crate::law::NumaNodeId;
+    let _ = super::build_processor_to_node(4, &[(1, NumaNodeId::new(0)), (1, NumaNodeId::new(1))]);
+}
+
+#[test]
+#[should_panic(expected = "claimed more than once in numa_nodes")]
+fn new_for_test_rejects_overlapping_node_processors() {
+    use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+    use crate::topology::types::NumaNode;
+
+    let nodes = vec![
+        NumaNode {
+            id: NumaNodeId::new(0),
+            processors: vec![0, 1].into_boxed_slice(),
+            distances: vec![10, 20].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+        NumaNode {
+            id: NumaNodeId::new(1),
+            processors: vec![1, 2].into_boxed_slice(),
+            distances: vec![20, 10].into_boxed_slice(),
+            memory_tier: MemoryTier::Dram,
+        },
+    ]
+    .into_boxed_slice();
+    let p2n = vec![NumaNodeId::new(0), NumaNodeId::new(0), NumaNodeId::new(1)].into_boxed_slice();
+    let _ = CpuTopology::new_for_test(TopologyEpoch::INITIAL, nodes, p2n, 3, None);
+}

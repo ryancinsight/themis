@@ -1,14 +1,205 @@
 //! Windows NUMA API CPU topology detection.
 
+#[cfg(windows)]
 use super::super::{
     build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
     detect_cache_levels, detect_core_ids, detect_efficiency_classes, logical_processor_count,
     CpuTopology,
 };
+#[cfg(windows)]
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+#[cfg(windows)]
 use crate::topology::types::NumaNode;
 use crate::topology::{MAX_NUMA_NODE_IDS, MAX_PROCESSOR_ID};
+#[cfg(windows)]
+use std::ffi::c_void;
 
+#[cfg(any(test, windows))]
+const RELATION_NUMA_NODE: u32 = 1;
+#[cfg(windows)]
+const RELATION_NUMA_NODE_EX: u32 = 6;
+#[cfg(windows)]
+const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+#[cfg(any(test, windows))]
+const MAX_GROUPS: usize = 512;
+#[cfg(any(test, windows))]
+const HEADER_BYTES: usize = 8;
+#[cfg(any(test, windows))]
+const NODE_NUMBER_OFFSET: usize = 8;
+#[cfg(any(test, windows))]
+const GROUP_COUNT_OFFSET: usize = 30;
+#[cfg(any(test, windows))]
+const GROUP_MASK_OFFSET: usize = 32;
+#[cfg(any(test, windows))]
+const GROUP_AFFINITY_BYTES: usize = 16;
+
+#[cfg(any(test, windows))]
+fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
+}
+
+/// Parses `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` records returned by
+/// `GetLogicalProcessorInformationEx` for `RelationNumaNodeEx` (6) or
+/// `RelationNumaNode` (1).
+///
+/// Even when queried with `RelationNumaNodeEx`, Windows stamps every output
+/// record's `Relationship` header with `RelationNumaNode` (1). Records with
+/// `GroupCount == 0` are treated as single-group legacy records (`1`).
+///
+/// Returns `None` on malformed/truncated buffers, out-of-range node or
+/// processor IDs, or duplicate node IDs. Overlapping processor claims across
+/// nodes are pruned from later nodes (ordered by `NodeNumber`) so callers
+/// never construct a self-contradicting snapshot.
+#[cfg(any(test, windows))]
+pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
+    let mut nodes: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut offset = 0usize;
+
+    while offset < bytes.len() {
+        let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
+        let size = usize::try_from(u32::from_ne_bytes(field::<4>(bytes, offset + 4)?)).ok()?;
+        if size < HEADER_BYTES {
+            return None;
+        }
+        let end = offset.checked_add(size)?;
+        let record = bytes.get(offset..end)?;
+        offset = end;
+
+        if relationship != RELATION_NUMA_NODE {
+            continue;
+        }
+
+        let node_id = u32::from_ne_bytes(field::<4>(record, NODE_NUMBER_OFFSET)?);
+        if (node_id as usize) >= MAX_NUMA_NODE_IDS {
+            return None;
+        }
+        let raw_group_count =
+            usize::from(u16::from_ne_bytes(field::<2>(record, GROUP_COUNT_OFFSET)?));
+        let group_count = if raw_group_count == 0 {
+            1
+        } else {
+            raw_group_count
+        };
+        if group_count > MAX_GROUPS {
+            return None;
+        }
+
+        let group_bytes = group_count.checked_mul(GROUP_AFFINITY_BYTES)?;
+        let group_end = GROUP_MASK_OFFSET.checked_add(group_bytes)?;
+        if group_end > record.len() {
+            return None;
+        }
+
+        let mut processors = Vec::new();
+        for group_index in 0..group_count {
+            let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
+            let mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
+            let group = u16::from_ne_bytes(field::<2>(record, group_offset + 8)?);
+            for bit in 0..64u32 {
+                if (mask & (1u64 << bit)) == 0 {
+                    continue;
+                }
+                let processor = u32::from(group).checked_mul(64)?.checked_add(bit)?;
+                if (processor as usize) >= MAX_PROCESSOR_ID {
+                    return None;
+                }
+                processors.push(processor);
+            }
+        }
+        if processors.is_empty() {
+            continue;
+        }
+        processors.sort_unstable();
+        processors.dedup();
+        nodes.push((node_id, processors));
+    }
+
+    if nodes.is_empty() {
+        return None;
+    }
+
+    nodes.sort_unstable_by_key(|(node_id, _)| *node_id);
+    for pair in nodes.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return None;
+        }
+    }
+
+    let mut claimed = vec![false; MAX_PROCESSOR_ID];
+    let mut resolved = Vec::with_capacity(nodes.len());
+    for (node_id, mut processors) in nodes {
+        processors.retain(|&processor| {
+            let idx = processor as usize;
+            if claimed[idx] {
+                return false;
+            }
+            claimed[idx] = true;
+            true
+        });
+        if !processors.is_empty() {
+            resolved.push((node_id, processors.into_boxed_slice()));
+        }
+    }
+
+    (!resolved.is_empty()).then_some(resolved)
+}
+
+#[cfg(windows)]
+fn query_numa_records(relationship: u32) -> Option<Vec<u8>> {
+    // SAFETY: Matches the Win32 signature for `GetLogicalProcessorInformationEx`
+    // in `winnt.h`: `LOGICAL_PROCESSOR_RELATIONSHIP` (`u32`), output buffer
+    // pointer, in/out `PDWORD`, `BOOL` return value.
+    extern "system" {
+        fn GetLogicalProcessorInformationEx(
+            relationship_type: u32,
+            buffer: *mut c_void,
+            returned_length: *mut u32,
+        ) -> i32;
+    }
+
+    let mut returned_length = 0u32;
+    // SAFETY: Null buffer with valid out-length requests the required byte count.
+    let first_call = unsafe {
+        GetLogicalProcessorInformationEx(
+            relationship,
+            core::ptr::null_mut(),
+            core::ptr::addr_of_mut!(returned_length),
+        )
+    };
+    if first_call != 0 {
+        return None;
+    }
+    let buffer_length = usize::try_from(returned_length).ok()?;
+    if buffer_length == 0 || buffer_length > MAX_BUFFER_BYTES {
+        return None;
+    }
+
+    let mut words = vec![0u64; buffer_length.div_ceil(8)];
+    // SAFETY: `words` is 8-byte aligned and writable for at least `buffer_length`
+    // bytes as reported by the sizing call above.
+    let second_call = unsafe {
+        GetLogicalProcessorInformationEx(
+            relationship,
+            words.as_mut_ptr().cast(),
+            core::ptr::addr_of_mut!(returned_length),
+        )
+    };
+    if second_call == 0 {
+        return None;
+    }
+    let used = usize::try_from(returned_length).ok()?;
+    if used > buffer_length {
+        return None;
+    }
+    let mut buffer = Vec::with_capacity(used);
+    for word in &words {
+        buffer.extend_from_slice(&word.to_ne_bytes());
+    }
+    buffer.truncate(used);
+    Some(buffer)
+}
+
+#[cfg(windows)]
 fn single_node_with_metadata(logical_processors: usize) -> CpuTopology {
     let count = logical_processors.clamp(1, MAX_PROCESSOR_ID);
     let mut topology = CpuTopology::single_node(count);
@@ -22,103 +213,126 @@ fn single_node_with_metadata(logical_processors: usize) -> CpuTopology {
 // "no backend could produce a topology". Every current backend resolves to at
 // least a single-node snapshot, but diverging one backend's signature would
 // fork the seam that public contract sits on.
+#[cfg(windows)]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "platform detect backends share the Option-returning contract of CpuTopology::detect"
 )]
 pub(super) fn detect() -> Option<CpuTopology> {
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug)]
-    struct GroupAffinity {
-        mask: usize,
-        group: u16,
-        reserved: [u16; 3],
-    }
+    let parsed = query_numa_records(RELATION_NUMA_NODE_EX)
+        .and_then(|bytes| parse_numa_nodes(&bytes))
+        .or_else(|| {
+            query_numa_records(RELATION_NUMA_NODE).and_then(|bytes| parse_numa_nodes(&bytes))
+        });
 
-    // SAFETY: the declarations match the Win32 signatures for these entry
-    // points (`GetNumaHighestNodeNumber`, `GetNumaNodeProcessorMaskEx`,
-    // `systemtopologyapi.h`): out-pointer to `ULONG`, `USHORT` node index with
-    // an out-pointer to `GROUP_AFFINITY`, `BOOL` results. `GroupAffinity`
-    // above is `#[repr(C)]` with the same field order and widths.
-    extern "system" {
-        fn GetNumaHighestNodeNumber(highest_node_number: *mut u32) -> i32;
-        fn GetNumaNodeProcessorMaskEx(node: u16, processor_mask: *mut GroupAffinity) -> i32;
-    }
-
-    let mut highest_node = 0u32;
-    // SAFETY: The API writes one `u32` through a valid output pointer.
-    if unsafe { GetNumaHighestNodeNumber(core::ptr::addr_of_mut!(highest_node)) } == 0
-        || (highest_node as usize) >= MAX_NUMA_NODE_IDS
-    {
+    let Some(nodes) = parsed else {
         return Some(single_node_with_metadata(logical_processor_count()));
-    }
+    };
 
-    let node_count = highest_node.saturating_add(1) as usize;
+    let node_count = nodes.len();
     let mut numa_nodes = Vec::with_capacity(node_count);
-    let mut processor_node_pairs = Vec::with_capacity(logical_processor_count());
+    let mut processor_node_pairs = Vec::new();
     let mut logical_processors = 0usize;
 
-    for raw_node in 0..=highest_node {
-        if (raw_node as usize) >= MAX_NUMA_NODE_IDS {
-            continue;
-        }
-        // Total given the bound above; expressed as a conversion so no `as`
-        // truncation is relied on.
-        let Ok(node_index) = u16::try_from(raw_node) else {
-            continue;
-        };
-        let mut affinity = GroupAffinity {
-            mask: 0,
-            group: 0,
-            reserved: [0; 3],
-        };
-        // SAFETY: The API writes one GROUP_AFFINITY structure through a valid pointer.
-        if unsafe { GetNumaNodeProcessorMaskEx(node_index, core::ptr::addr_of_mut!(affinity)) } == 0
-            || affinity.mask == 0
-        {
-            continue;
-        }
+    for (from_index, (raw_node, processors)) in nodes.into_iter().enumerate() {
         let node_id = NumaNodeId::new(raw_node);
-        let mask = affinity.mask as u64;
-        let mut processors = Vec::with_capacity(mask.count_ones() as usize);
-        for bit in 0..64u32 {
-            if (mask & (1u64 << bit)) != 0 {
-                let system_processor = u32::from(affinity.group) * 64 + bit;
-                if system_processor >= 32768 {
-                    continue;
-                }
-                processors.push(system_processor);
-                processor_node_pairs.push((system_processor, node_id));
-                logical_processors = logical_processors.max(system_processor as usize + 1);
-            }
-        }
-        if processors.is_empty() {
-            continue;
+        for &processor in &processors {
+            processor_node_pairs.push((processor, node_id));
+            logical_processors = logical_processors.max(processor as usize + 1);
         }
         numa_nodes.push(NumaNode {
             id: node_id,
-            processors: processors.into_boxed_slice(),
-            distances: build_default_distance_row(node_count, raw_node as usize),
+            processors,
+            distances: build_default_distance_row(node_count, from_index),
             memory_tier: MemoryTier::Dram,
         });
     }
 
-    if numa_nodes.is_empty() {
-        return Some(single_node_with_metadata(logical_processor_count()));
-    }
-
+    let logical_processors = logical_processors.clamp(1, MAX_PROCESSOR_ID);
     Some(CpuTopology {
         epoch: TopologyEpoch::INITIAL,
         node_to_index: build_node_to_index(&numa_nodes),
         adjacent_nodes: build_adjacent_nodes(&numa_nodes),
         numa_nodes: numa_nodes.into_boxed_slice(),
-        processor_to_node: build_processor_to_node(
-            logical_processors.max(1),
-            &processor_node_pairs,
-        ),
-        logical_processors: logical_processors.max(1),
-        cache_levels: detect_cache_levels(logical_processors.max(1)),
-        efficiency_classes: detect_efficiency_classes(logical_processors.max(1)),
-        core_ids: detect_core_ids(logical_processors.max(1)),
+        processor_to_node: build_processor_to_node(logical_processors, &processor_node_pairs),
+        logical_processors,
+        cache_levels: detect_cache_levels(logical_processors),
+        efficiency_classes: detect_efficiency_classes(logical_processors),
+        core_ids: detect_core_ids(logical_processors),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_numa_nodes, GROUP_AFFINITY_BYTES, GROUP_COUNT_OFFSET, GROUP_MASK_OFFSET,
+        NODE_NUMBER_OFFSET, RELATION_NUMA_NODE,
+    };
+
+    fn numa_record(node_id: u32, group_count_field: u16, masks: &[(u16, u64)]) -> Vec<u8> {
+        let size = GROUP_MASK_OFFSET + masks.len() * GROUP_AFFINITY_BYTES;
+        let mut record = vec![0u8; size];
+        record[0..4].copy_from_slice(&RELATION_NUMA_NODE.to_ne_bytes());
+        record[4..8].copy_from_slice(&u32::try_from(size).expect("fits u32").to_ne_bytes());
+        record[NODE_NUMBER_OFFSET..NODE_NUMBER_OFFSET + 4].copy_from_slice(&node_id.to_ne_bytes());
+        record[GROUP_COUNT_OFFSET..GROUP_COUNT_OFFSET + 2]
+            .copy_from_slice(&group_count_field.to_ne_bytes());
+        for (i, &(group, mask)) in masks.iter().enumerate() {
+            let off = GROUP_MASK_OFFSET + i * GROUP_AFFINITY_BYTES;
+            record[off..off + 8].copy_from_slice(&mask.to_ne_bytes());
+            record[off + 8..off + 10].copy_from_slice(&group.to_ne_bytes());
+        }
+        record
+    }
+
+    #[test]
+    fn parses_multi_group_numa_node_past_64_processors() {
+        let mut buf = numa_record(1, 2, &[(1, 0b101), (0, 0b11)]);
+        buf.extend(numa_record(0, 1, &[(2, 0b1)]));
+
+        let nodes = parse_numa_nodes(&buf).expect("multi-group parse succeeds");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].0, 0);
+        assert_eq!(&*nodes[0].1, &[128]);
+        assert_eq!(nodes[1].0, 1);
+        assert_eq!(&*nodes[1].1, &[0, 1, 64, 66]);
+    }
+
+    #[test]
+    fn legacy_group_count_zero_reads_single_group() {
+        let buf = numa_record(0, 0, &[(0, 0b1010)]);
+        let nodes = parse_numa_nodes(&buf).expect("legacy parse succeeds");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(&*nodes[0].1, &[1, 3]);
+    }
+
+    #[test]
+    fn empty_node_record_is_skipped() {
+        let mut buf = numa_record(0, 1, &[(0, 0)]);
+        buf.extend(numa_record(1, 1, &[(0, 0b1)]));
+        let nodes = parse_numa_nodes(&buf).expect("non-empty node survives");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].0, 1);
+    }
+
+    #[test]
+    fn truncated_record_and_duplicate_node_id_are_rejected() {
+        let mut truncated = numa_record(0, 2, &[(0, 1)]);
+        assert!(parse_numa_nodes(&truncated).is_none());
+        truncated.pop();
+        assert!(parse_numa_nodes(&truncated).is_none());
+
+        let mut dup = numa_record(0, 1, &[(0, 0b1)]);
+        dup.extend(numa_record(0, 1, &[(0, 0b10)]));
+        assert!(parse_numa_nodes(&dup).is_none());
+    }
+
+    #[test]
+    fn overlapping_masks_keep_lower_node_claim() {
+        let mut buf = numa_record(0, 1, &[(0, 0b111)]);
+        buf.extend(numa_record(1, 1, &[(0, 0b1100)]));
+        let nodes = parse_numa_nodes(&buf).expect("overlap pruned");
+        assert_eq!(&*nodes[0].1, &[0, 1, 2]);
+        assert_eq!(&*nodes[1].1, &[3]);
+    }
 }

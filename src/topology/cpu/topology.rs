@@ -81,6 +81,10 @@ impl CpuTopology {
     /// Gated on `feature = "testing"` (not just `cfg(test)`) because integration
     /// tests in `tests/` consume the lib as a regular dependency; `cfg(test)` only
     /// activates when the lib itself is the test target, not when it is depended on.
+    /// # Panics
+    ///
+    /// Panics if a processor ID exceeds `processor_to_node.len()`, appears more
+    /// than once in `numa_nodes`, or disagrees with `processor_to_node`.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn new_for_test(
@@ -90,6 +94,25 @@ impl CpuTopology {
         logical_processors: usize,
         cache_levels: Option<Box<[CacheLevel]>>,
     ) -> Self {
+        let mut seen = vec![false; processor_to_node.len()];
+        for node in &numa_nodes {
+            for &processor in &node.processors {
+                let idx =
+                    usize::try_from(processor).expect("invariant: processor id fits in usize");
+                let slot = seen
+                    .get_mut(idx)
+                    .expect("invariant: node processor id must be within processor_to_node");
+                assert!(
+                    !*slot,
+                    "invariant check failed: processor {processor} claimed more than once in numa_nodes"
+                );
+                *slot = true;
+                assert_eq!(
+                    processor_to_node[idx], node.id,
+                    "invariant check failed: processor_to_node[{processor}] disagrees with numa_nodes"
+                );
+            }
+        }
         let node_to_index = build_node_to_index(&numa_nodes);
         let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
         Self {
@@ -398,7 +421,34 @@ impl CpuTopology {
     }
 
     /// Returns node distance (ACPI SLIT convention: `10` = local, higher =
+    /// farther), or `None` when either node is absent from this snapshot.
+    ///
+    /// # Provenance
+    ///
+    /// Only the **Linux** backend reads real inter-node distances (from
+    /// `/sys/devices/system/node/nodeN/distance`), falling back to the
+    /// synthetic `10`/`20` matrix on read failure. The **Windows** backend
+    /// returns the synthetic `10` (local) / `20` (remote).
+    #[must_use]
+    pub fn try_distance(&self, from: NumaNodeId, to: NumaNodeId) -> Option<u32> {
+        let (from_index, to_index) = (self.node_index(from)?, self.node_index(to)?);
+        let distance = self.numa_nodes.get(from_index).map_or_else(
+            || tables::default_distance(from_index, to_index),
+            |node| {
+                let max_node_id = self.node_to_index.len().saturating_sub(1);
+                tables::distance_from_row(&node.distances, max_node_id, to, to_index, from_index)
+            },
+        );
+        Some(distance)
+    }
+
+    /// Returns node distance (ACPI SLIT convention: `10` = local, higher =
     /// farther).
+    ///
+    /// If either `from` or `to` is absent from this snapshot, this method falls
+    /// back to `LOCAL_DISTANCE` (`10`) when `from == to` and
+    /// `REMOTE_DISTANCE` (`20`) otherwise. Call [`Self::try_distance`] when
+    /// absent nodes must be distinguished from measured distances.
     ///
     /// # Provenance
     ///
@@ -412,28 +462,11 @@ impl CpuTopology {
     /// two-tier local/remote hint, not a measured latency.
     #[must_use]
     pub fn distance(&self, from: NumaNodeId, to: NumaNodeId) -> u32 {
-        match (self.node_index(from), self.node_index(to)) {
-            (Some(from_index), Some(to_index)) => self.numa_nodes.get(from_index).map_or_else(
-                || tables::default_distance(from_index, to_index),
-                |node| {
-                    let max_node_id = self.node_to_index.len().saturating_sub(1);
-                    tables::distance_from_row(
-                        &node.distances,
-                        max_node_id,
-                        to,
-                        to_index,
-                        from_index,
-                    )
-                },
-            ),
-            _ => {
-                if from == to {
-                    LOCAL_DISTANCE
-                } else {
-                    REMOTE_DISTANCE
-                }
-            }
-        }
+        self.try_distance(from, to).unwrap_or(if from == to {
+            LOCAL_DISTANCE
+        } else {
+            REMOTE_DISTANCE
+        })
     }
 
     /// Returns the compact topology index for a NUMA node ID.

@@ -2,7 +2,6 @@
 
 use crate::topology::types::CacheLevel;
 use crate::topology::MAX_PROCESSOR_ID;
-use core::mem::size_of;
 #[cfg(windows)]
 use std::ffi::c_void;
 
@@ -168,10 +167,10 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
     let mut shared_processors = Vec::with_capacity(group_count);
     for group_index in 0..group_count {
         let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-        let mask = affinity_mask(record, group_offset)?;
+        let mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
         let group = u16::from_ne_bytes(field::<2>(record, group_offset + 8)?);
-        for bit in 0..usize::BITS as usize {
-            if mask & (1usize << bit) == 0 {
+        for bit in 0..64usize {
+            if mask & (1u64 << bit) == 0 {
                 continue;
             }
             let processor = usize::from(group).checked_mul(64)?.checked_add(bit)?;
@@ -193,14 +192,6 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
         line_bytes: (line_size > 0).then_some(line_size),
         shared_processors: shared_processors.into_boxed_slice(),
     })
-}
-
-fn affinity_mask(bytes: &[u8], offset: usize) -> Option<usize> {
-    match size_of::<usize>() {
-        8 => usize::try_from(u64::from_ne_bytes(field::<8>(bytes, offset)?)).ok(),
-        4 => usize::try_from(u32::from_ne_bytes(field::<4>(bytes, offset)?)).ok(),
-        _ => None,
-    }
 }
 
 fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {

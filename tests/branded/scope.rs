@@ -236,8 +236,21 @@ fn pinned_slice_constructors_retain_branded_values() {
     assert_eq!(static_slice, [24, 25, 26]);
 }
 
+static EXECUTOR_REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ClearExecutorOnDrop;
+
+impl Drop for ClearExecutorOnDrop {
+    fn drop(&mut self) {
+        melinoe::sync::clear_parallel_executor();
+    }
+}
+
 #[test]
 fn pinned_slice_from_fn_and_partition_paths_use_melinoe_collections() {
+    let _registry_guard = EXECUTOR_REGISTRY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dynamic = sync_region_placement_scope(|placement| {
         let mut dynamic =
             NumaPinnedSlice::from_fn(NumaNodeId::new(0), 16, |index| usize::MAX - index);
@@ -339,7 +352,13 @@ fn placement_partition_routes_through_the_registered_executor() {
         }
     }
 
+    let _registry_guard = EXECUTOR_REGISTRY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    CALLS.store(0, Ordering::SeqCst);
+    LAST_TASKS.store(0, Ordering::SeqCst);
     melinoe::sync::register_parallel_executor::<Counting>();
+    let clear_guard = ClearExecutorOnDrop;
 
     sync_region_placement_scope(|placement| {
         let mut values = NumaPinnedSlice::from_fn(NumaNodeId::new(0), 12, |index| index);
@@ -360,9 +379,7 @@ fn placement_partition_routes_through_the_registered_executor() {
 
     let calls = CALLS.load(Ordering::SeqCst);
     let tasks = LAST_TASKS.load(Ordering::SeqCst);
-    // Clean up before asserting so a failure cannot leak the executor into
-    // other tests in this binary.
-    melinoe::sync::clear_parallel_executor();
+    drop(clear_guard);
 
     assert_eq!(
         calls, 1,
