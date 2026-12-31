@@ -113,7 +113,7 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
         if addr == 0 {
             // SAFETY: `RTLD_DEFAULT` and a NUL-terminated static symbol name
             // are valid arguments to `dlsym`; failure returns null.
-            let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, b"getcpu\0".as_ptr().cast()) };
+            let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"getcpu".as_ptr()) };
             addr = if sym.is_null() {
                 UNAVAILABLE
             } else {
@@ -121,7 +121,20 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
             };
             GETCPU_FN.store(addr, Ordering::Relaxed);
         }
-        if addr != UNAVAILABLE {
+        if addr == UNAVAILABLE {
+            // SAFETY: `SYS_getcpu` takes `(unsigned *cpu, unsigned *node,
+            // struct getcpu_cache *unused)`. `cpu` and `node_out` are valid,
+            // aligned locals (or null); the third argument is ignored since
+            // Linux 2.6.24.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_getcpu,
+                    core::ptr::addr_of_mut!(cpu),
+                    node_out,
+                    core::ptr::null_mut::<core::ffi::c_void>(),
+                )
+            }
+        } else {
             // SAFETY: `addr` was returned by `dlsym(RTLD_DEFAULT, "getcpu")`,
             // which matches glibc's `int getcpu(unsigned *cpu, unsigned *node,
             // struct getcpu_cache *tcache)` signature and routes through vDSO.
@@ -134,19 +147,6 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
                     node_out,
                     core::ptr::null_mut(),
                 ))
-            }
-        } else {
-            // SAFETY: `SYS_getcpu` takes `(unsigned *cpu, unsigned *node,
-            // struct getcpu_cache *unused)`. `cpu` and `node_out` are valid,
-            // aligned locals (or null); the third argument is ignored since
-            // Linux 2.6.24.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_getcpu,
-                    core::ptr::addr_of_mut!(cpu),
-                    node_out,
-                    core::ptr::null_mut::<core::ffi::c_void>(),
-                )
             }
         }
     };

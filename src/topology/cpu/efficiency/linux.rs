@@ -7,6 +7,7 @@
 use super::sysfs::{capacities_from_cpu_types, CPU_TYPE_NAMES};
 use super::{classes_from_capacities, MAX_PROCESSOR_ID};
 use crate::topology::types::EfficiencyClass;
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
@@ -47,7 +48,6 @@ pub(super) fn detect_from(
         return classes_from_capacities(&capacities, logical_processors);
     }
 
-    use std::fmt::Write;
     let mut path_buf = std::path::PathBuf::with_capacity(64);
     let mut rel = String::with_capacity(32);
     let mut capacities = Vec::with_capacity(logical_processors);

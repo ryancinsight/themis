@@ -195,10 +195,6 @@ struct AlignedReply([u8; REPLY_BYTES]);
 
 /// The `ActiveProcessorMask` of `group`, or `NoActiveProcessor` for a group
 /// the host does not have.
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "the 24 608-byte reply bound keeps restore allocation-free (ADR 0006)"
-)]
 fn active_mask(group: u16) -> Result<usize, BindError> {
     let truncated = BindError::Os {
         code: ERROR_BAD_LENGTH,

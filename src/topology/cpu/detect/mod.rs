@@ -3,7 +3,7 @@
 #[cfg(all(feature = "std", target_os = "linux"))]
 mod linux;
 #[cfg(all(feature = "std", any(windows, test)))]
-mod windows;
+pub(super) mod windows;
 
 #[cfg(not(any(
     all(feature = "std", target_os = "linux"),

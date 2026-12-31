@@ -116,7 +116,7 @@ fn parse_strict_sibling_list(input: &str) -> Option<Vec<u32>> {
 /// `logical_processors`, and equal every sibling's set. Equality along each
 /// membership makes the relation symmetric and transitive, hence a partition;
 /// anything else is absence rather than a partially believed partition.
-#[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
+#[cfg(all(feature = "std", test, any(target_os = "linux", windows)))]
 fn cores_from_sibling_lists(
     lists: &[Option<&str>],
     logical_processors: usize,
@@ -170,8 +170,9 @@ fn dense_core_ids(raw: &[u32]) -> Option<Box<[CoreId]>> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{cores_from_sibling_lists, MAX_PROCESSOR_ID};
+    use super::MAX_PROCESSOR_ID;
     use crate::topology::types::CoreId;
+    use std::fmt::Write;
     use std::fs;
     use std::path::Path;
 
@@ -179,7 +180,6 @@ mod linux {
         if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
             return None;
         }
-        use std::fmt::Write;
         let mut path_buf = std::path::PathBuf::with_capacity(64);
         let mut rel = String::with_capacity(48);
         let mut parsed = Vec::with_capacity(logical_processors);
