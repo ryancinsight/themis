@@ -9,7 +9,6 @@
 use super::classes_from_processor_records;
 use super::records::RELATION_PROCESSOR_CORE;
 use crate::topology::types::EfficiencyClass;
-use core::mem::size_of;
 use std::ffi::c_void;
 
 const MAX_BUFFER_BYTES: usize = 1024 * 1024;
@@ -35,13 +34,6 @@ pub(super) fn detect(logical_processors: usize) -> Option<Box<[EfficiencyClass]>
 /// Shared with the SMT axis, which walks the same records for their group
 /// masks rather than their class byte.
 pub(in crate::topology::cpu) fn core_records() -> Option<Vec<u8>> {
-    // `super::records` walks the 64-bit `KAFFINITY` layout, where a
-    // `GROUP_AFFINITY` is 16 bytes. A 32-bit Windows build packs it into 8 and
-    // would be misread field for field, so report absence instead.
-    if size_of::<usize>() != 8 {
-        return None;
-    }
-
     let mut returned_length = 0u32;
     // SAFETY: The null buffer and valid output length pointer request the
     // required byte count without writing through the buffer pointer.

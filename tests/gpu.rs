@@ -43,6 +43,23 @@ fn max_resident_warps_is_units_times_threads_over_width() {
     // 46 * 1536 / 32 = 2208
     assert_eq!(topology.max_resident_warps(), Some(2208));
 
+    // Non-multiple threads per unit must floor per compute unit rather than
+    // pooling fractional sub-warp remainder threads across compute units.
+    let mut non_multiple = sample_properties();
+    non_multiple.compute_units = NonZeroU32::new(4);
+    non_multiple.max_threads_per_unit = NonZeroU32::new(48);
+    non_multiple.warp_width = NonZeroU32::new(32);
+    assert_eq!(
+        GpuTopology::from_provider(non_multiple).max_resident_warps(),
+        Some(4)
+    );
+    non_multiple.compute_units = NonZeroU32::new(8);
+    non_multiple.max_threads_per_unit = NonZeroU32::new(16);
+    assert_eq!(
+        GpuTopology::from_provider(non_multiple).max_resident_warps(),
+        Some(0)
+    );
+
     // An unreported capacity makes the occupancy product unknowable, not
     // zero: the type carries the absence.
     let mut unreported_width = sample_properties();

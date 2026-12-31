@@ -18,8 +18,8 @@ fn refresh_and_try_report_the_same_os_node() {
 }
 
 // With `std`, the placement query is the thread's cached OS node; without it
-// there is no cache and the query is node 0 whatever the OS reports (ADR 0006,
-// Consequences).
+// there is no cache, so `current_numa_node` queries the OS directly and falls
+// back to node 0 when the platform cannot report one.
 #[cfg(feature = "std")]
 #[test]
 fn cached_node_follows_the_reported_node() {
@@ -39,15 +39,16 @@ fn cached_node_follows_the_reported_node() {
 
 #[cfg(not(feature = "std"))]
 #[test]
-fn placement_node_is_zero_whatever_the_os_reports() {
+fn uncached_node_follows_the_reported_node() {
     on_pinned_thread(|| {
         let reported = try_current_numa_node();
+        let expected = reported.unwrap_or(NumaNodeId::ZERO);
         assert_eq!(
             refresh_current_numa_node(),
-            reported.unwrap_or(NumaNodeId::ZERO),
+            expected,
             "a refresh still reads the OS"
         );
-        assert_eq!(current_numa_node(), NumaNodeId::ZERO);
+        assert_eq!(current_numa_node(), expected);
     });
 }
 

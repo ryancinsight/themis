@@ -145,7 +145,7 @@ Additive `[minor]` surface: `current_thread_affinity`, `bind_current_thread_to`,
 `SpansGroups`, `NoActiveProcessor`; `bind_current_thread` and `BindError` lose
 their `std` gate. Without `std`, `current_processor`, `try_current_numa_node`
 and `refresh_current_numa_node` report the OS value instead of `None` / node 0;
-uncached `current_numa_node` stays node 0. Windows `bind_current_thread` reports
+uncached `current_numa_node` also queries the OS directly and falls back to node 0 when unreported. Windows `bind_current_thread` reports
 an absent group or inactive processor as `NoActiveProcessor`, not the kernel's
 code; Moirai maps unknown variants to `Unsupported`
 (`moirai-executor/src/schedule/runtime/scheduler/placement.rs:179-182`) and

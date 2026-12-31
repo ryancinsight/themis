@@ -27,12 +27,14 @@ pub(super) fn detect() -> Option<CpuTopology> {
 }
 
 fn host_processor_span(cpu_root: &Path, processor_node_pairs: &[(u32, NumaNodeId)]) -> usize {
-    let sysfs_span = ["possible", "present"].into_iter().find_map(|name| {
-        let text = fs::read_to_string(cpu_root.join(name)).ok()?;
-        let cpus = parse_cpu_set(&text)?;
-        let max_id = *cpus.last()?;
-        usize::try_from(max_id).ok()?.checked_add(1)
-    });
+    let sysfs_span = ["present", "online", "possible"]
+        .into_iter()
+        .find_map(|name| {
+            let text = fs::read_to_string(cpu_root.join(name)).ok()?;
+            let cpus = parse_cpu_set(&text)?;
+            let max_id = *cpus.last()?;
+            usize::try_from(max_id).ok()?.checked_add(1)
+        });
     let node_span = processor_node_pairs
         .iter()
         .filter_map(|(id, _)| usize::try_from(*id).ok()?.checked_add(1))
@@ -119,13 +121,30 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
 
     let mut numa_nodes = Vec::with_capacity(node_ids.len());
     let mut processor_node_pairs = Vec::new();
+    let mut claimed = vec![false; MAX_PROCESSOR_ID];
 
     for (from_index, node_id_raw) in node_ids.iter().enumerate() {
         let node_id = NumaNodeId::new(*node_id_raw);
         let cpulist_path = nodes_path.join(format!("node{node_id_raw}/cpulist"));
-        let processors = fs::read_to_string(cpulist_path)
+        let mut processors = fs::read_to_string(cpulist_path)
             .map(|value| parse_node_cpulist(&value))
             .unwrap_or_default();
+        // Prune malformed overlapping claims from later nodes so
+        // `numa_nodes()` and `processor_to_numa_node()` stay consistent
+        // without panicking `detect()`.
+        processors.retain(|&processor| {
+            let Ok(idx) = usize::try_from(processor) else {
+                return false;
+            };
+            let Some(slot) = claimed.get_mut(idx) else {
+                return false;
+            };
+            if *slot {
+                return false;
+            }
+            *slot = true;
+            true
+        });
 
         for processor in &processors {
             processor_node_pairs.push((*processor, node_id));
@@ -334,5 +353,43 @@ mod tests {
         assert!(classes[0].rank() < classes[1].rank());
         assert_eq!(classes[1].rank(), classes[2].rank());
         assert!(classes[1].rank() < classes[3].rank());
+    }
+
+    #[test]
+    fn present_mask_takes_precedence_over_hotplug_possible_ceiling() {
+        let fixture = TempSysfs::new("present_over_possible");
+        fixture.write("cpu/possible", "0-63\n");
+        fixture.write("cpu/present", "0-3\n");
+        fixture.write("node/node0/cpulist", "0-3\n");
+        fixture.write("node/node0/distance", "10\n");
+        for cpu in 0..4 {
+            let cap = if cpu < 2 { "512\n" } else { "1024\n" };
+            fixture.write(&format!("cpu/cpu{cpu}/cpu_capacity"), cap);
+            fixture.write(
+                &format!("cpu/cpu{cpu}/topology/thread_siblings_list"),
+                &format!("{cpu}\n"),
+            );
+        }
+
+        let topology = detect_from(fixture.path());
+        assert_eq!(topology.logical_processors(), 4);
+        assert!(topology.efficiency().is_some());
+        assert!(topology.smt().is_some());
+    }
+
+    #[test]
+    fn overlapping_node_cpulists_keep_first_claim_without_panicking() {
+        let fixture = TempSysfs::new("overlap_nodes");
+        fixture.write("cpu/present", "0-3\n");
+        fixture.write("node/node0/cpulist", "0-2\n");
+        fixture.write("node/node0/distance", "10 20\n");
+        fixture.write("node/node1/cpulist", "2-3\n");
+        fixture.write("node/node1/distance", "20 10\n");
+
+        let topology = detect_from(fixture.path());
+        assert_eq!(&*topology.numa_nodes()[0].processors, &[0, 1, 2]);
+        assert_eq!(&*topology.numa_nodes()[1].processors, &[3]);
+        assert_eq!(topology.processor_to_numa_node(2), Some(NumaNodeId::new(0)));
+        assert_eq!(topology.processor_to_numa_node(3), Some(NumaNodeId::new(1)));
     }
 }
