@@ -1,4 +1,4 @@
-use super::{parse_cpu_list, parse_cpu_set, MAX_PROCESSOR_ID};
+use super::{parse_cpu_list, parse_cpu_set, parse_cpu_set_max, MAX_PROCESSOR_ID};
 
 #[test]
 fn every_small_bitmap_round_trips_through_decimal_ranges() {
@@ -24,7 +24,12 @@ fn every_small_bitmap_round_trips_through_decimal_ranges() {
         }
         let report = format!("{}\n", ranges.join(","));
         assert_eq!(parse_cpu_set(&report), Some(expected), "{report:?}");
+        assert_eq!(parse_cpu_set_max(&report), expected_max(&report));
     }
+}
+
+fn expected_max(report: &str) -> Option<u32> {
+    parse_cpu_set(report).and_then(|v| v.last().copied())
 }
 
 #[test]
@@ -54,6 +59,7 @@ fn malformed_sets_are_rejected_without_retaining_valid_tokens() {
         "0\n1",
     ] {
         assert_eq!(parse_cpu_set(report), None, "{report:?}");
+        assert_eq!(parse_cpu_set_max(report), None, "{report:?}");
     }
 }
 

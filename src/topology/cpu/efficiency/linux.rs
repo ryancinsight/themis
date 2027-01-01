@@ -26,25 +26,19 @@ pub(super) fn detect_from(
     // Prefer mainline Linux Intel hybrid PMU directories when present under
     // `<devices_root>/{cpu_lowpower,cpu_atom,cpu_core}/cpus`.
     if let Some(devices_root) = cpu_root.parent().and_then(Path::parent) {
-        let pmu_lists: Vec<Option<String>> = MAINLINE_PMU_NAMES
-            .iter()
-            .map(|name| fs::read_to_string(devices_root.join(format!("{name}/cpus"))).ok())
-            .collect();
-        let pmu_refs: Vec<Option<&str>> = pmu_lists.iter().map(Option::as_deref).collect();
+        let pmu_lists = MAINLINE_PMU_NAMES
+            .map(|name| fs::read_to_string(devices_root.join(name).join("cpus")).ok());
+        let pmu_refs = pmu_lists.each_ref().map(Option::as_deref);
         if let Some(capacities) = capacities_from_cpu_types(&pmu_refs, logical_processors) {
             return classes_from_capacities(&capacities, logical_processors);
         }
     }
 
-    let type_lists: Vec<Option<String>> = CPU_TYPE_NAMES
-        .iter()
-        .map(|name| fs::read_to_string(cpu_root.join(format!("types/{name}/cpulist"))).ok())
-        .collect();
-    let type_lists: Vec<Option<&str>> = type_lists
-        .iter()
-        .map(|list| list.as_deref())
-        .collect::<Vec<_>>();
-    if let Some(capacities) = capacities_from_cpu_types(&type_lists, logical_processors) {
+    let types_root = cpu_root.join("types");
+    let type_lists =
+        CPU_TYPE_NAMES.map(|name| fs::read_to_string(types_root.join(name).join("cpulist")).ok());
+    let type_refs = type_lists.each_ref().map(Option::as_deref);
+    if let Some(capacities) = capacities_from_cpu_types(&type_refs, logical_processors) {
         return classes_from_capacities(&capacities, logical_processors);
     }
 

@@ -25,6 +25,7 @@ impl ProcessorGroupAffinity {
     /// Returns `None` when the processor group does not fit `u16`, or when its
     /// bit cannot be represented by the target's native pointer-width mask.
     #[must_use]
+    #[inline]
     pub fn from_processor(processor: u32) -> Option<Self> {
         let group = u16::try_from(processor / PROCESSORS_PER_GROUP).ok()?;
         let bit = processor % PROCESSORS_PER_GROUP;
@@ -86,11 +87,37 @@ impl ProcessorAffinityGroups {
 
         for processor in processors {
             let Some(affinity) = ProcessorGroupAffinity::from_processor(processor) else {
+                if let Some(&last) = unassigned_processors.last() {
+                    if processor > last {
+                        unassigned_processors.push(processor);
+                        continue;
+                    }
+                    if processor == last {
+                        continue;
+                    }
+                } else {
+                    unassigned_processors.push(processor);
+                    continue;
+                }
                 if let Err(position) = unassigned_processors.binary_search(&processor) {
                     unassigned_processors.insert(position, processor);
                 }
                 continue;
             };
+
+            if let Some(last) = groups.last_mut() {
+                if last.group == affinity.group {
+                    last.mask |= affinity.mask;
+                    continue;
+                }
+                if affinity.group > last.group {
+                    groups.push(affinity);
+                    continue;
+                }
+            } else {
+                groups.push(affinity);
+                continue;
+            }
 
             match groups.binary_search_by_key(&affinity.group, |candidate| candidate.group) {
                 Ok(position) => groups[position].mask |= affinity.mask,
@@ -106,12 +133,14 @@ impl ProcessorAffinityGroups {
 
     /// Returns the sorted, nonempty native group masks.
     #[must_use]
+    #[inline]
     pub fn groups(&self) -> &[ProcessorGroupAffinity] {
         &self.groups
     }
 
     /// Returns one processor group's mask, when represented.
     #[must_use]
+    #[inline]
     pub fn group(&self, group: u16) -> Option<ProcessorGroupAffinity> {
         self.groups
             .binary_search_by_key(&group, |candidate| candidate.group)
@@ -121,18 +150,21 @@ impl ProcessorAffinityGroups {
 
     /// Returns processors that do not fit the target's native group-mask form.
     #[must_use]
+    #[inline]
     pub fn unassigned_processors(&self) -> &[u32] {
         &self.unassigned_processors
     }
 
     /// Returns whether every distinct requested processor is represented.
     #[must_use]
+    #[inline]
     pub fn is_complete(&self) -> bool {
         self.unassigned_processors.is_empty()
     }
 
     /// Returns the number of distinct processors represented by group masks.
     #[must_use]
+    #[inline]
     pub fn assigned_processor_count(&self) -> usize {
         self.groups
             .iter()
@@ -144,6 +176,7 @@ impl ProcessorAffinityGroups {
 
     /// Returns the number of distinct requested processors.
     #[must_use]
+    #[inline]
     pub fn requested_processor_count(&self) -> usize {
         self.assigned_processor_count() + self.unassigned_processors.len()
     }
@@ -153,6 +186,7 @@ impl ProcessorAffinityGroups {
     /// Ties select the lowest group id, making the result independent of input
     /// order and suitable for APIs that can bind only one group.
     #[must_use]
+    #[inline]
     pub fn largest_group(&self) -> Option<ProcessorGroupAffinity> {
         let mut groups = self.groups.iter().copied();
         let mut largest = groups.next()?;

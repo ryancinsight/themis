@@ -129,16 +129,17 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
     if group_end > record.len() {
         return None;
     }
-    let mut shared_processors = Vec::with_capacity(group_count);
+    let mut shared_processors = Vec::new();
     for group_index in 0..group_count {
         let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-        let mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
+        let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
         let group = u16::from_ne_bytes(field::<2>(record, group_offset + 8)?);
-        for bit in 0..64usize {
-            if mask & (1u64 << bit) == 0 {
-                continue;
-            }
-            let processor = usize::from(group).checked_mul(64)?.checked_add(bit)?;
+        let group_base = usize::from(group).checked_mul(64)?;
+        shared_processors.reserve(mask.count_ones() as usize);
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let processor = group_base.checked_add(bit)?;
             if processor >= MAX_PROCESSOR_ID {
                 return None;
             }
@@ -148,8 +149,10 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
     if shared_processors.is_empty() {
         return None;
     }
-    shared_processors.sort_unstable();
-    shared_processors.dedup();
+    if group_count > 1 {
+        shared_processors.sort_unstable();
+        shared_processors.dedup();
+    }
 
     Some(CacheLevel {
         level,

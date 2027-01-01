@@ -77,24 +77,28 @@ impl<'topology> CpuEfficiencyView<'topology> {
 
     /// Returns the per-processor dense efficiency ranks.
     #[must_use]
+    #[inline]
     pub const fn classes(self) -> &'topology [EfficiencyClass] {
         self.classes
     }
 
     /// Returns how many distinct efficiency classes are represented.
     #[must_use]
+    #[inline]
     pub fn class_count(self) -> usize {
         usize::from(self.highest.rank()) + 1
     }
 
     /// Returns whether more than one efficiency class is represented.
     #[must_use]
+    #[inline]
     pub fn is_hybrid(self) -> bool {
         self.class_count() > 1
     }
 
     /// Returns the most performant represented class.
     #[must_use]
+    #[inline]
     pub const fn highest_class(self) -> EfficiencyClass {
         self.highest
     }
@@ -105,6 +109,7 @@ impl<'topology> CpuEfficiencyView<'topology> {
     /// snapshot has no processor in it. Ranks are dense, so every class at or
     /// below the highest one is represented.
     #[must_use]
+    #[inline]
     pub fn tier(self, class: EfficiencyClass) -> Option<EfficiencyTier> {
         if class > self.highest {
             return None;
@@ -124,6 +129,7 @@ impl<'topology> CpuEfficiencyView<'topology> {
     ///
     /// `None` means `processor` lies outside this topology snapshot.
     #[must_use]
+    #[inline]
     pub fn processor_tier(self, processor: u32) -> Option<EfficiencyTier> {
         self.tier(self.processor_class(processor)?)
     }
@@ -133,6 +139,7 @@ impl<'topology> CpuEfficiencyView<'topology> {
     /// `None` means `processor` lies outside this topology snapshot; class
     /// presence itself was proven when this view was constructed.
     #[must_use]
+    #[inline]
     pub fn processor_class(self, processor: u32) -> Option<EfficiencyClass> {
         self.classes.get(usize::try_from(processor).ok()?).copied()
     }
@@ -141,6 +148,7 @@ impl<'topology> CpuEfficiencyView<'topology> {
     ///
     /// `None` means `processor` lies outside this topology snapshot.
     #[must_use]
+    #[inline]
     pub fn is_in_highest_class(self, processor: u32) -> Option<bool> {
         Some(self.processor_class(processor)? == self.highest)
     }

@@ -16,7 +16,7 @@
 //! on every target so their fixtures run in every CI leg; only the reads that
 //! produce those contents are Linux-gated.
 
-use crate::topology::cpu::cpulist::parse_cpu_set;
+use crate::topology::cpu::cpulist::visit_cpu_set_ranges;
 
 /// Kernel CPU-type directory names, ordered from least to most performant.
 ///
@@ -43,7 +43,12 @@ pub(super) fn capacities_from_cpu_types(
     type_lists: &[Option<&str>],
     logical_processors: usize,
 ) -> Option<Vec<u32>> {
-    let mut capacities = vec![None; logical_processors];
+    const UNSET: u32 = u32::MAX;
+    if logical_processors == 0 {
+        return None;
+    }
+    let mut capacities = vec![UNSET; logical_processors];
+    let mut filled = 0usize;
     for (type_index, list) in type_lists.iter().enumerate() {
         let Some(list) = list else { continue };
         // The kernel's bitmap-list formatter emits no ids for an empty set.
@@ -52,15 +57,24 @@ pub(super) fn capacities_from_cpu_types(
             continue;
         }
         let raw = u32::try_from(type_index).ok()?;
-        for processor in parse_cpu_set(list)? {
-            let slot = capacities.get_mut(usize::try_from(processor).ok()?)?;
-            if slot.is_some() {
-                return None;
-            }
-            *slot = Some(raw);
+        if raw == UNSET {
+            return None;
         }
+        visit_cpu_set_ranges(list, |range| {
+            let start = usize::try_from(*range.start()).ok()?;
+            let end = usize::try_from(*range.end()).ok()?;
+            let slice = capacities.get_mut(start..=end)?;
+            for slot in slice {
+                if *slot != UNSET {
+                    return None;
+                }
+                *slot = raw;
+                filled += 1;
+            }
+            Some(())
+        })?;
     }
-    capacities.into_iter().collect()
+    (filled == logical_processors).then_some(capacities)
 }
 
 /// Builds raw capability values from `cpu_capacity` file contents.

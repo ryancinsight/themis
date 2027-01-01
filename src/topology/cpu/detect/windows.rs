@@ -3,7 +3,7 @@
 #[cfg(windows)]
 use super::super::{
     build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
-    detect_cache_levels, detect_core_ids_from_records, detect_efficiency_classes_from_records,
+    detect_cache_levels, detect_core_ids_from_entries, detect_efficiency_classes_from_entries,
     logical_processor_count, CpuTopology,
 };
 #[cfg(windows)]
@@ -93,13 +93,14 @@ pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
         let mut processors = Vec::new();
         for group_index in 0..group_count {
             let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-            let mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
+            let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
             let group = u16::from_ne_bytes(field::<2>(record, group_offset + 8)?);
-            for bit in 0..64u32 {
-                if (mask & (1u64 << bit)) == 0 {
-                    continue;
-                }
-                let processor = u32::from(group).checked_mul(64)?.checked_add(bit)?;
+            let group_base = u32::from(group).checked_mul(64)?;
+            processors.reserve(mask.count_ones() as usize);
+            while mask != 0 {
+                let bit = mask.trailing_zeros();
+                mask &= mask - 1;
+                let processor = group_base.checked_add(bit)?;
                 if (processor as usize) >= MAX_PROCESSOR_ID {
                     return None;
                 }
@@ -109,8 +110,10 @@ pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
         if processors.is_empty() {
             continue;
         }
-        processors.sort_unstable();
-        processors.dedup();
+        if group_count > 1 {
+            processors.sort_unstable();
+            processors.dedup();
+        }
         nodes.push((node_id, processors));
     }
 
@@ -219,12 +222,12 @@ pub(in crate::topology::cpu) fn query_logical_processor_info(
 #[cfg(windows)]
 fn build_extras(logical_processors: usize) -> Option<Box<super::super::topology::CpuExtras>> {
     let cache_levels = detect_cache_levels(logical_processors);
-    let (efficiency_classes, core_ids) =
-        super::super::efficiency::windows::core_records().map_or((None, None), |buf| {
-            let bytes = buf.as_bytes();
+    let (efficiency_classes, core_ids) = super::super::efficiency::windows::core_records()
+        .and_then(|buf| super::super::efficiency::records::parse_processor_cores(buf.as_bytes()))
+        .map_or((None, None), |entries| {
             (
-                detect_efficiency_classes_from_records(bytes, logical_processors),
-                detect_core_ids_from_records(bytes, logical_processors),
+                detect_efficiency_classes_from_entries(&entries, logical_processors),
+                detect_core_ids_from_entries(&entries, logical_processors),
             )
         });
     super::super::topology::CpuExtras::from_parts(cache_levels, efficiency_classes, core_ids)

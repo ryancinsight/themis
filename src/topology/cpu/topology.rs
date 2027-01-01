@@ -2,7 +2,9 @@
 //! detection entry point that assembles one from the platform backends.
 
 use super::super::types::{CacheLevel, CoreId, EfficiencyClass, NumaNode};
-use super::{build_adjacent_nodes, build_node_to_index, tables, LOCAL_DISTANCE, REMOTE_DISTANCE};
+#[cfg(any(test, feature = "testing"))]
+use super::{build_adjacent_nodes, build_node_to_index};
+use super::{tables, LOCAL_DISTANCE, REMOTE_DISTANCE};
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
 
 #[cfg(not(feature = "std"))]
@@ -106,8 +108,8 @@ impl CpuTopology {
         Self {
             epoch: TopologyEpoch::INITIAL,
             processor_to_node: vec![node_id; logical_processors].into_boxed_slice(),
-            node_to_index: build_node_to_index(&numa_nodes),
-            adjacent_nodes: build_adjacent_nodes(&numa_nodes),
+            node_to_index: Box::new([0]),
+            adjacent_nodes: Box::default(),
             numa_nodes,
             logical_processors,
             extras: None,
@@ -379,6 +381,7 @@ impl CpuTopology {
     /// `None` is "the platform did not say", `Some(1)` is a homogeneous host,
     /// and `Some(n)` for `n > 1` is a hybrid host with `n` tiers.
     #[must_use]
+    #[inline]
     pub fn efficiency_class_count(&self) -> Option<usize> {
         Some(self.efficiency()?.class_count())
     }
@@ -388,6 +391,7 @@ impl CpuTopology {
     /// `None` is typed absence, not "no". A consumer must not read an unasked
     /// question as a homogeneous answer.
     #[must_use]
+    #[inline]
     pub fn is_hybrid(&self) -> Option<bool> {
         Some(self.efficiency()?.is_hybrid())
     }
@@ -398,6 +402,7 @@ impl CpuTopology {
     /// class present; the count from [`Self::efficiency_class_count`] is what
     /// distinguishes that from a hybrid host's top tier.
     #[must_use]
+    #[inline]
     pub fn highest_efficiency_class(&self) -> Option<EfficiencyClass> {
         Some(self.efficiency()?.highest_class())
     }
@@ -437,6 +442,7 @@ impl CpuTopology {
     /// because there is only one; [`Self::efficiency_class_count`] is what
     /// distinguishes that from a hybrid host's top tier.
     #[must_use]
+    #[inline]
     pub fn is_in_highest_class(&self, processor: u32) -> Option<bool> {
         self.efficiency()?.is_in_highest_class(processor)
     }
