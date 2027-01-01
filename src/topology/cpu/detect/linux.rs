@@ -171,19 +171,19 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     let processor_to_node = build_processor_to_node(logical_processors, &processor_node_pairs);
     let node_to_index = build_node_to_index(&numa_nodes);
     let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
-    CpuTopology {
-        epoch: TopologyEpoch::INITIAL,
-        numa_nodes: numa_nodes.into_boxed_slice(),
-        node_to_index,
+    CpuTopology::from_tables(
+        TopologyEpoch::INITIAL,
+        numa_nodes.into_boxed_slice(),
         processor_to_node,
+        node_to_index,
         adjacent_nodes,
         logical_processors,
-        extras: super::super::topology::CpuExtras::from_parts(
+        super::super::topology::CpuExtras::from_parts(
             detect_cache_levels_from(&cpu_root),
             detect_efficiency_classes_from(&cpu_root, logical_processors),
             detect_core_ids_from(&cpu_root, logical_processors),
         ),
-    }
+    )
 }
 
 #[cfg(test)]

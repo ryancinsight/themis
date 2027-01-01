@@ -13,7 +13,7 @@ extern crate alloc;
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), test))]
 use alloc::vec;
 
 /// Optional platform-discovered CPU metadata boxed out of [`CpuTopology`] so
@@ -71,20 +71,79 @@ impl CpuExtras {
     }
 }
 
+/// Multi-node lookup tables boxed out of [`CpuTopology`] so single-node
+/// topologies stay compact (64 bytes, one cache line) and avoid allocating
+/// trivial `[0]` / `[]` tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MultiNodeTables {
+    pub(crate) node_to_index: Box<[usize]>,
+    pub(crate) adjacent_nodes: Box<[NumaNodeId]>,
+}
+
 /// CPU topology snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuTopology {
     /// Snapshot epoch.
     pub(crate) epoch: TopologyEpoch,
     pub(crate) numa_nodes: Box<[NumaNode]>,
-    pub(crate) processor_to_node: Box<[NumaNodeId]>,
-    pub(crate) node_to_index: Box<[usize]>,
-    pub(crate) adjacent_nodes: Box<[NumaNodeId]>,
+    /// Dense processor-to-NUMA-node lookup table.
+    ///
+    /// `None` is the canonical compact representation for a uniform node-0
+    /// mapping covering `0..logical_processors` (no holes, every processor on
+    /// [`NumaNodeId::ZERO`]), avoiding a heap allocation and per-lookup memory
+    /// read on single-node hosts.
+    pub(crate) processor_to_node: Option<Box<[NumaNodeId]>>,
     pub(crate) logical_processors: usize,
+    /// Multi-node or non-zero-id lookup tables; `None` iff `numa_nodes` holds
+    /// exactly one node with id [`NumaNodeId::ZERO`].
+    pub(crate) multi_node: Option<Box<MultiNodeTables>>,
     pub(crate) extras: Option<Box<CpuExtras>>,
 }
 
 impl CpuTopology {
+    #[cfg(any(
+        test,
+        feature = "testing",
+        all(feature = "std", any(target_os = "linux", windows))
+    ))]
+    pub(crate) fn from_tables(
+        epoch: TopologyEpoch,
+        numa_nodes: Box<[NumaNode]>,
+        processor_to_node: Box<[NumaNodeId]>,
+        node_to_index: Box<[usize]>,
+        adjacent_nodes: Box<[NumaNodeId]>,
+        logical_processors: usize,
+        extras: Option<Box<CpuExtras>>,
+    ) -> Self {
+        let is_canonical_single_node =
+            numa_nodes.len() == 1 && numa_nodes[0].id == NumaNodeId::ZERO;
+        let multi_node = if is_canonical_single_node {
+            None
+        } else {
+            Some(Box::new(MultiNodeTables {
+                node_to_index,
+                adjacent_nodes,
+            }))
+        };
+        let processor_to_node = if processor_to_node.len() == logical_processors
+            && processor_to_node
+                .iter()
+                .all(|&node| node == NumaNodeId::ZERO)
+        {
+            None
+        } else {
+            Some(processor_to_node)
+        };
+        Self {
+            epoch,
+            numa_nodes,
+            processor_to_node,
+            logical_processors,
+            multi_node,
+            extras,
+        }
+    }
+
     /// Creates a single-node topology.
     ///
     /// # Panics
@@ -107,9 +166,8 @@ impl CpuTopology {
 
         Self {
             epoch: TopologyEpoch::INITIAL,
-            processor_to_node: vec![node_id; logical_processors].into_boxed_slice(),
-            node_to_index: Box::new([0]),
-            adjacent_nodes: Box::default(),
+            processor_to_node: None,
+            multi_node: None,
             numa_nodes,
             logical_processors,
             extras: None,
@@ -157,15 +215,15 @@ impl CpuTopology {
         }
         let node_to_index = build_node_to_index(&numa_nodes);
         let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
-        Self {
+        Self::from_tables(
             epoch,
             numa_nodes,
             processor_to_node,
             node_to_index,
             adjacent_nodes,
             logical_processors,
-            extras: CpuExtras::from_parts(cache_levels, None, None),
-        }
+            CpuExtras::from_parts(cache_levels, None, None),
+        )
     }
 
     /// Attaches an efficiency-class table to a test topology.
@@ -490,10 +548,13 @@ impl CpuTopology {
     #[must_use]
     #[inline]
     pub fn processor_to_numa_node(&self, processor: u32) -> Option<NumaNodeId> {
-        self.processor_to_node
-            .get(processor as usize)
-            .copied()
-            .filter(|&node_id| node_id != NumaNodeId::INVALID)
+        match self.processor_to_node.as_deref() {
+            Some(table) => table
+                .get(processor as usize)
+                .copied()
+                .filter(|&node_id| node_id != NumaNodeId::INVALID),
+            None => ((processor as usize) < self.logical_processors).then_some(NumaNodeId::ZERO),
+        }
     }
 
     /// Iterates over known processor-to-node mappings.
@@ -503,17 +564,58 @@ impl CpuTopology {
     /// The returned iterator panics if the processor table is longer than
     /// `u32::MAX`, which construction already caps at 32768 entries.
     #[must_use = "iterators are lazy; consume the returned mapping iterator"]
+    #[inline]
     pub fn processor_node_pairs(&self) -> impl Iterator<Item = (u32, NumaNodeId)> + '_ {
-        self.processor_to_node
-            .iter()
-            .enumerate()
-            .filter(|(_, &node)| node != NumaNodeId::INVALID)
-            .map(|(processor, &node)| {
-                // The processor table is capped at 32768 entries when built.
-                let processor = u32::try_from(processor)
-                    .expect("invariant: processor table length is capped at 32768");
-                (processor, node)
-            })
+        enum Pairs<'a> {
+            UniformZero(core::ops::Range<u32>),
+            Dense(core::iter::Enumerate<core::slice::Iter<'a, NumaNodeId>>),
+        }
+
+        impl Iterator for Pairs<'_> {
+            type Item = (u32, NumaNodeId);
+
+            #[inline]
+            fn next(&mut self) -> Option<Self::Item> {
+                match self {
+                    Self::UniformZero(range) => range.next().map(|p| (p, NumaNodeId::ZERO)),
+                    Self::Dense(iter) => loop {
+                        let (processor, &node) = iter.next()?;
+                        if node != NumaNodeId::INVALID {
+                            // The processor table is capped at 32768 entries when built.
+                            let processor = u32::try_from(processor)
+                                .expect("invariant: processor table length is capped at 32768");
+                            return Some((processor, node));
+                        }
+                    },
+                }
+            }
+
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                match self {
+                    Self::UniformZero(range) => range.size_hint(),
+                    Self::Dense(iter) => (0, Some(iter.len())),
+                }
+            }
+
+            #[inline]
+            fn count(self) -> usize {
+                match self {
+                    Self::UniformZero(range) => range.len(),
+                    Self::Dense(iter) => iter
+                        .filter(|(_, &node)| node != NumaNodeId::INVALID)
+                        .count(),
+                }
+            }
+        }
+
+        if let Some(table) = self.processor_to_node.as_deref() {
+            Pairs::Dense(table.iter().enumerate())
+        } else {
+            let count = u32::try_from(self.logical_processors)
+                .expect("invariant: logical processor count must fit a u32 processor id");
+            Pairs::UniformZero(0..count)
+        }
     }
 
     /// Returns node distance (ACPI SLIT convention: `10` = local, higher =
@@ -532,7 +634,10 @@ impl CpuTopology {
         let distance = self.numa_nodes.get(from_index).map_or_else(
             || tables::default_distance(from_index, to_index),
             |node| {
-                let max_node_id = self.node_to_index.len().saturating_sub(1);
+                let max_node_id = self
+                    .multi_node
+                    .as_deref()
+                    .map_or(0, |tables| tables.node_to_index.len().saturating_sub(1));
                 tables::distance_from_row(&node.distances, max_node_id, to, to_index, from_index)
             },
         );
@@ -571,16 +676,23 @@ impl CpuTopology {
     #[must_use]
     #[inline]
     pub fn node_index(&self, node_id: NumaNodeId) -> Option<usize> {
-        self.node_to_index
-            .get(node_id.index())
-            .copied()
-            .filter(|&index| index != usize::MAX)
+        match self.multi_node.as_deref() {
+            Some(tables) => tables
+                .node_to_index
+                .get(node_id.index())
+                .copied()
+                .filter(|&index| index != usize::MAX),
+            None => (node_id == NumaNodeId::ZERO).then_some(0),
+        }
     }
 
     /// Returns adjacent nodes sorted by distance.
     #[must_use]
     #[inline]
     pub fn adjacent_nodes(&self, node_id: NumaNodeId) -> &[NumaNodeId] {
+        let Some(tables) = self.multi_node.as_deref() else {
+            return &[];
+        };
         if let Some(index) = self.node_index(node_id) {
             let node_count = self.numa_nodes.len();
             if node_count <= 1 {
@@ -589,7 +701,7 @@ impl CpuTopology {
             let stride = node_count - 1;
             let start = index * stride;
             let end = start + stride;
-            self.adjacent_nodes.get(start..end).unwrap_or(&[])
+            tables.adjacent_nodes.get(start..end).unwrap_or(&[])
         } else {
             &[]
         }

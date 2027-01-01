@@ -201,7 +201,8 @@ mod linux {
     use super::MAX_PROCESSOR_ID;
     use crate::topology::types::CoreId;
     use std::fmt::Write;
-    use std::fs;
+    use std::fs::File;
+    use std::io::Read;
     use std::path::Path;
 
     pub(super) fn detect_from(cpu_root: &Path, logical_processors: usize) -> Option<Box<[CoreId]>> {
@@ -210,6 +211,7 @@ mod linux {
         }
         let mut path_buf = std::path::PathBuf::with_capacity(64);
         let mut rel = String::with_capacity(48);
+        let mut contents = String::with_capacity(32);
         let mut parsed = Vec::with_capacity(logical_processors);
         for processor in 0..logical_processors {
             rel.clear();
@@ -217,7 +219,11 @@ mod linux {
             path_buf.clear();
             path_buf.push(cpu_root);
             path_buf.push(&rel);
-            let contents = fs::read_to_string(&path_buf).ok()?;
+            contents.clear();
+            File::open(&path_buf)
+                .ok()?
+                .read_to_string(&mut contents)
+                .ok()?;
             parsed.push(super::parse_strict_sibling_list(&contents)?);
         }
         let mut raw = Vec::with_capacity(logical_processors);

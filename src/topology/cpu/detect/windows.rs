@@ -282,15 +282,18 @@ pub(super) fn detect() -> Option<CpuTopology> {
     }
 
     let logical_processors = logical_processors.clamp(1, MAX_PROCESSOR_ID);
-    Some(CpuTopology {
-        epoch: TopologyEpoch::INITIAL,
-        node_to_index: build_node_to_index(&numa_nodes),
-        adjacent_nodes: build_adjacent_nodes(&numa_nodes),
-        numa_nodes: numa_nodes.into_boxed_slice(),
-        processor_to_node: build_processor_to_node(logical_processors, &processor_node_pairs),
+    let node_to_index = build_node_to_index(&numa_nodes);
+    let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
+    let processor_to_node = build_processor_to_node(logical_processors, &processor_node_pairs);
+    Some(CpuTopology::from_tables(
+        TopologyEpoch::INITIAL,
+        numa_nodes.into_boxed_slice(),
+        processor_to_node,
+        node_to_index,
+        adjacent_nodes,
         logical_processors,
-        extras: build_extras(logical_processors),
-    })
+        build_extras(logical_processors),
+    ))
 }
 
 #[cfg(test)]
