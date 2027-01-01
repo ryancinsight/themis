@@ -42,7 +42,7 @@ pub(crate) fn detect_efficiency_classes_from(
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_efficiency_classes_from_entries(
+pub(in crate::topology::cpu) fn detect_efficiency_classes_from_entries(
     entries: &[records::ProcessorClass],
     logical_processors: usize,
 ) -> Option<Box<[EfficiencyClass]>> {

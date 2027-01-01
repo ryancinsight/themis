@@ -28,7 +28,7 @@ pub(crate) fn detect_core_ids_from(
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_core_ids_from_entries(
+pub(in crate::topology::cpu) fn detect_core_ids_from_entries(
     entries: &[super::efficiency::records::ProcessorClass],
     logical_processors: usize,
 ) -> Option<Box<[CoreId]>> {
