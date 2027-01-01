@@ -2,7 +2,11 @@
 //! detection entry point that assembles one from the platform backends.
 
 use super::super::types::{CacheLevel, CoreId, EfficiencyClass, NumaNode};
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "std", any(target_os = "linux", windows))
+))]
 use super::{build_adjacent_nodes, build_node_to_index};
 use super::{tables, LOCAL_DISTANCE, REMOTE_DISTANCE};
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
@@ -109,9 +113,7 @@ impl CpuTopology {
     pub(crate) fn from_tables(
         epoch: TopologyEpoch,
         numa_nodes: Box<[NumaNode]>,
-        processor_to_node: Box<[NumaNodeId]>,
-        node_to_index: Box<[usize]>,
-        adjacent_nodes: Box<[NumaNodeId]>,
+        processor_to_node: Option<Box<[NumaNodeId]>>,
         logical_processors: usize,
         extras: Option<Box<CpuExtras>>,
     ) -> Self {
@@ -120,20 +122,17 @@ impl CpuTopology {
         let multi_node = if is_canonical_single_node {
             None
         } else {
+            let node_to_index = build_node_to_index(&numa_nodes);
+            let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
             Some(Box::new(MultiNodeTables {
                 node_to_index,
                 adjacent_nodes,
             }))
         };
-        let processor_to_node = if processor_to_node.len() == logical_processors
-            && processor_to_node
-                .iter()
-                .all(|&node| node == NumaNodeId::ZERO)
-        {
-            None
-        } else {
-            Some(processor_to_node)
-        };
+        let processor_to_node = processor_to_node.filter(|table| {
+            !(table.len() == logical_processors
+                && table.iter().all(|&node| node == NumaNodeId::ZERO))
+        });
         Self {
             epoch,
             numa_nodes,
@@ -213,14 +212,10 @@ impl CpuTopology {
                 );
             }
         }
-        let node_to_index = build_node_to_index(&numa_nodes);
-        let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
         Self::from_tables(
             epoch,
             numa_nodes,
-            processor_to_node,
-            node_to_index,
-            adjacent_nodes,
+            Some(processor_to_node),
             logical_processors,
             CpuExtras::from_parts(cache_levels, None, None),
         )

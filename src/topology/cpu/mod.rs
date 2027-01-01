@@ -3,7 +3,7 @@
 #[cfg(all(windows, not(target_pointer_width = "64")))]
 compile_error!("themis-topology supports 64-bit Windows targets only");
 
-#[cfg(windows)]
+#[cfg(any(windows, all(test, feature = "std")))]
 mod affinity;
 mod binding;
 mod cache;

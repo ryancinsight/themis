@@ -436,17 +436,64 @@ fn compact_single_node_matches_explicit_table_and_preserves_queries() {
     assert!(compact.adjacent_nodes(NumaNodeId::ZERO).is_empty());
 }
 
-#[cfg(windows)]
 #[test]
 fn affinity_groups_inline_and_spilled_preserve_sorted_deduplicated_masks() {
-    use super::ProcessorAffinityGroups;
+    use super::affinity::{ProcessorAffinityGroups, ProcessorGroupAffinity};
 
     let empty = ProcessorAffinityGroups::from_processors([]);
     assert!(empty.groups().is_empty());
+    assert!(empty.is_complete());
+    assert_eq!(empty.assigned_processor_count(), 0);
+    assert_eq!(empty.requested_processor_count(), 0);
+    assert_eq!(empty.largest_group(), None);
 
-    // Exercises inline accumulation (<= 4 groups), out-of-order insertion, and spill (> 4 groups).
-    let spilled =
-        ProcessorAffinityGroups::from_processors([320, 64, 0, 256, 128, 192, 66, 0, 322, 194, 384]);
+    // Exact inline boundary (4 groups, out of order + duplicates, no heap spill).
+    let inline_exact = ProcessorAffinityGroups::from_processors([192, 64, 0, 128, 66, 0, 194]);
+    let inline_groups: Vec<(u16, usize)> = inline_exact
+        .groups()
+        .iter()
+        .map(|g| (g.group(), g.mask()))
+        .collect();
+    assert_eq!(
+        inline_groups,
+        vec![(0, 0b0001), (1, 0b0101), (2, 0b0001), (3, 0b0101)]
+    );
+    assert_eq!(
+        inline_exact.group(1).map(ProcessorGroupAffinity::mask),
+        Some(0b0101)
+    );
+    assert_eq!(
+        inline_exact
+            .largest_group()
+            .map(ProcessorGroupAffinity::group),
+        Some(1)
+    );
+
+    // Spill via ascending append on the 5th group.
+    let spill_append = ProcessorAffinityGroups::from_processors([0, 64, 128, 192, 256]);
+    let append_groups: Vec<(u16, usize)> = spill_append
+        .groups()
+        .iter()
+        .map(|g| (g.group(), g.mask()))
+        .collect();
+    assert_eq!(append_groups, vec![(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]);
+
+    // Spill via out-of-order insertion on the 5th group + further post-spill updates + unassigned.
+    let spilled = ProcessorAffinityGroups::from_processors([
+        320,
+        64,
+        0,
+        256,
+        128,
+        192,
+        66,
+        0,
+        322,
+        194,
+        384,
+        u32::MAX,
+        u32::MAX,
+    ]);
     let groups: Vec<(u16, usize)> = spilled
         .groups()
         .iter()
@@ -464,4 +511,8 @@ fn affinity_groups_inline_and_spilled_preserve_sorted_deduplicated_masks() {
             (6, 0b0001),
         ]
     );
+    assert_eq!(spilled.unassigned_processors(), &[u32::MAX]);
+    assert!(!spilled.is_complete());
+    assert_eq!(spilled.assigned_processor_count(), 10);
+    assert_eq!(spilled.requested_processor_count(), 11);
 }
