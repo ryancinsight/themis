@@ -22,6 +22,7 @@ const MAX_CLASSES: usize = 256;
 /// empty or reports more distinct values than a rank can hold. A table of one
 /// distinct value is a homogeneous host and ranks every processor
 /// [`EfficiencyClass::LOWEST`]; that is a reported result, distinct from `None`.
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn dense_ranks(raw: &[u32]) -> Option<Box<[EfficiencyClass]>> {
     if raw.is_empty() {
         return None;
