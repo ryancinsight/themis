@@ -407,3 +407,61 @@ fn new_for_test_rejects_overlapping_node_processors() {
     let p2n = vec![NumaNodeId::new(0), NumaNodeId::new(0), NumaNodeId::new(1)].into_boxed_slice();
     let _ = CpuTopology::new_for_test(TopologyEpoch::INITIAL, nodes, p2n, 3, None);
 }
+
+#[test]
+fn compact_single_node_matches_explicit_table_and_preserves_queries() {
+    use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
+    use crate::topology::types::NumaNode;
+
+    let compact = CpuTopology::single_node(8);
+    let explicit = CpuTopology::new_for_test(
+        TopologyEpoch::INITIAL,
+        Box::new([NumaNode {
+            id: NumaNodeId::ZERO,
+            processors: (0..8).collect(),
+            distances: Box::new([super::LOCAL_DISTANCE]),
+            memory_tier: MemoryTier::Dram,
+        }]),
+        vec![NumaNodeId::ZERO; 8].into_boxed_slice(),
+        8,
+        None,
+    );
+    assert_eq!(compact, explicit);
+    assert_eq!(compact.processor_node_pairs().size_hint(), (8, Some(8)));
+    assert_eq!(compact.processor_node_pairs().count(), 8);
+    assert_eq!(compact.processor_to_numa_node(7), Some(NumaNodeId::ZERO));
+    assert_eq!(compact.processor_to_numa_node(8), None);
+    assert_eq!(compact.node_index(NumaNodeId::ZERO), Some(0));
+    assert_eq!(compact.node_index(NumaNodeId::new(1)), None);
+    assert!(compact.adjacent_nodes(NumaNodeId::ZERO).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn affinity_groups_inline_and_spilled_preserve_sorted_deduplicated_masks() {
+    use super::ProcessorAffinityGroups;
+
+    let empty = ProcessorAffinityGroups::from_processors([]);
+    assert!(empty.groups().is_empty());
+
+    // Exercises inline accumulation (<= 4 groups), out-of-order insertion, and spill (> 4 groups).
+    let spilled =
+        ProcessorAffinityGroups::from_processors([320, 64, 0, 256, 128, 192, 66, 0, 322, 194, 384]);
+    let groups: Vec<(u16, usize)> = spilled
+        .groups()
+        .iter()
+        .map(|g| (g.group(), g.mask()))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            (0, 0b0001),
+            (1, 0b0101),
+            (2, 0b0001),
+            (3, 0b0101),
+            (4, 0b0001),
+            (5, 0b0101),
+            (6, 0b0001),
+        ]
+    );
+}

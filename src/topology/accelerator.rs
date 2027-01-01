@@ -276,8 +276,8 @@ mod tests {
         assert!(size_of::<CustomAcceleratorTopology>() <= 40);
         assert!(size_of::<NpuTopology>() <= 48);
         assert!(size_of::<GpuTopology>() <= 64);
-        assert!(size_of::<CpuTopology>() <= 88);
-        assert!(size_of::<AcceleratorTopology>() <= 96);
+        assert!(size_of::<CpuTopology>() <= 64);
+        assert!(size_of::<AcceleratorTopology>() <= 72);
     }
 
     #[test]

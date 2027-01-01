@@ -52,6 +52,27 @@ impl ProcessorGroupAffinity {
     }
 }
 
+#[inline]
+fn insert_group_vec(groups: &mut Vec<ProcessorGroupAffinity>, affinity: ProcessorGroupAffinity) {
+    if let Some(last) = groups.last_mut() {
+        if last.group == affinity.group {
+            last.mask |= affinity.mask;
+            return;
+        }
+        if affinity.group > last.group {
+            groups.push(affinity);
+            return;
+        }
+    } else {
+        groups.push(affinity);
+        return;
+    }
+    match groups.binary_search_by_key(&affinity.group, |candidate| candidate.group) {
+        Ok(position) => groups[position].mask |= affinity.mask,
+        Err(position) => groups.insert(position, affinity),
+    }
+}
+
 /// Group-partitioned Windows affinity masks for a logical-processor set.
 ///
 /// Groups are sorted by ascending operating-system group id. Duplicate input
@@ -82,7 +103,10 @@ impl ProcessorAffinityGroups {
     /// ```
     #[must_use]
     pub fn from_processors(processors: impl IntoIterator<Item = u32>) -> Self {
-        let mut groups: Vec<ProcessorGroupAffinity> = Vec::new();
+        const INLINE_GROUPS: usize = 4;
+        let mut inline = [ProcessorGroupAffinity { group: 0, mask: 0 }; INLINE_GROUPS];
+        let mut inline_len = 0usize;
+        let mut spilled: Option<Vec<ProcessorGroupAffinity>> = None;
         let mut unassigned_processors = Vec::new();
 
         for processor in processors {
@@ -105,28 +129,60 @@ impl ProcessorAffinityGroups {
                 continue;
             };
 
-            if let Some(last) = groups.last_mut() {
+            if let Some(groups) = spilled.as_mut() {
+                insert_group_vec(groups, affinity);
+                continue;
+            }
+
+            if inline_len > 0 {
+                let last = &mut inline[inline_len - 1];
                 if last.group == affinity.group {
                     last.mask |= affinity.mask;
                     continue;
                 }
                 if affinity.group > last.group {
-                    groups.push(affinity);
+                    if inline_len < INLINE_GROUPS {
+                        inline[inline_len] = affinity;
+                        inline_len += 1;
+                    } else {
+                        let mut groups = Vec::with_capacity(INLINE_GROUPS * 2);
+                        groups.extend_from_slice(&inline);
+                        groups.push(affinity);
+                        spilled = Some(groups);
+                    }
                     continue;
                 }
+                match inline[..inline_len]
+                    .binary_search_by_key(&affinity.group, |candidate| candidate.group)
+                {
+                    Ok(position) => inline[position].mask |= affinity.mask,
+                    Err(position) => {
+                        if inline_len < INLINE_GROUPS {
+                            inline.copy_within(position..inline_len, position + 1);
+                            inline[position] = affinity;
+                            inline_len += 1;
+                        } else {
+                            let mut groups = Vec::with_capacity(INLINE_GROUPS * 2);
+                            groups.extend_from_slice(&inline);
+                            groups.insert(position, affinity);
+                            spilled = Some(groups);
+                        }
+                    }
+                }
             } else {
-                groups.push(affinity);
-                continue;
-            }
-
-            match groups.binary_search_by_key(&affinity.group, |candidate| candidate.group) {
-                Ok(position) => groups[position].mask |= affinity.mask,
-                Err(position) => groups.insert(position, affinity),
+                inline[0] = affinity;
+                inline_len = 1;
             }
         }
 
+        let groups = match spilled {
+            Some(groups) => groups.into_boxed_slice(),
+            None if inline_len == 0 => Box::default(),
+            None => Box::from(&inline[..inline_len]),
+        };
+
         Self {
-            groups: groups.into_boxed_slice(),
+            groups,
             unassigned_processors: unassigned_processors.into_boxed_slice(),
         }
     }

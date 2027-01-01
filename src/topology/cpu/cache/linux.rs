@@ -2,12 +2,23 @@
 
 use crate::topology::cpu::cpulist::parse_cpu_set;
 use crate::topology::types::CacheLevel;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 const MAX_CPU_ENTRIES: usize = 32_768;
 const MAX_CACHE_INDICES: usize = 64;
 const MAX_CACHE_LEVELS: usize = MAX_CPU_ENTRIES * 3;
+
+fn read_sysfs_into(path: &mut PathBuf, file_name: &str, buf: &mut String) -> bool {
+    path.push(file_name);
+    buf.clear();
+    let ok = File::open(&*path)
+        .and_then(|mut file| file.read_to_string(buf))
+        .is_ok();
+    path.pop();
+    ok
+}
 
 fn parse_canonical_usize(digits: &str) -> Option<usize> {
     if digits.is_empty()
@@ -46,6 +57,7 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
         .last()
         .map_or(0, |(processor, _)| processor.saturating_add(1));
     let mut seen_levels = vec![0u8; max_cpu];
+    let mut scratch = String::with_capacity(64);
     for (processor, cpu_path) in cpu_paths {
         let cache_path = cpu_path.join("cache");
         let Ok(indices) = fs::read_dir(cache_path) else {
@@ -61,8 +73,8 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             .collect::<Vec<_>>();
         index_paths.sort_unstable_by_key(|(index, _)| *index);
 
-        for (_, index_path) in index_paths {
-            let Some(level) = read_level(&index_path) else {
+        for (_, mut index_path) in index_paths {
+            let Some(level) = read_level(&mut index_path, &mut scratch) else {
                 continue;
             };
             let level_bit = 1u8 << level;
@@ -72,16 +84,18 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             {
                 continue;
             }
-            let Some(size_bytes) = read_cache_size(&index_path) else {
+            let Some(size_bytes) = read_cache_size(&mut index_path, &mut scratch) else {
                 continue;
             };
-            if !holds_data(&index_path) {
+            if !holds_data(&mut index_path, &mut scratch) {
                 continue;
             }
-            let Some(shared_processors) = read_shared_processors(&index_path) else {
+            let Some(shared_processors) = read_shared_processors(&mut index_path, &mut scratch)
+            else {
                 continue;
             };
-            let line_bytes = read_positive_usize(index_path.join("coherency_line_size"));
+            let line_bytes =
+                read_positive_usize(&mut index_path, "coherency_line_size", &mut scratch);
             let mut had_overlap = false;
             for &member in &shared_processors {
                 if let Some(bits) = seen_levels.get(member as usize) {
@@ -120,17 +134,19 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
     (!levels.is_empty()).then(|| levels.into_boxed_slice())
 }
 
-fn read_level(index_path: &Path) -> Option<u32> {
-    let level = fs::read_to_string(index_path.join("level"))
-        .ok()?
-        .trim()
-        .parse::<u32>()
-        .ok()?;
+fn read_level(index_path: &mut PathBuf, scratch: &mut String) -> Option<u32> {
+    if !read_sysfs_into(index_path, "level", scratch) {
+        return None;
+    }
+    let level = scratch.trim().parse::<u32>().ok()?;
     (1..=3).contains(&level).then_some(level)
 }
 
-fn read_cache_size(index_path: &Path) -> Option<usize> {
-    parse_cache_size(&fs::read_to_string(index_path.join("size")).ok()?)
+fn read_cache_size(index_path: &mut PathBuf, scratch: &mut String) -> Option<usize> {
+    if !read_sysfs_into(index_path, "size", scratch) {
+        return None;
+    }
+    parse_cache_size(scratch)
 }
 
 /// Whether this cache index holds data, from sysfs `type`.
@@ -143,27 +159,30 @@ fn read_cache_size(index_path: &Path) -> Option<usize> {
 /// Absent or unreadable `type` is treated as data-holding: older kernels and
 /// unusual filesystems may not expose it, and dropping every level there would
 /// be a worse failure than the ambiguity this removes.
-fn holds_data(index_path: &Path) -> bool {
-    match fs::read_to_string(index_path.join("type")) {
-        Ok(value) => {
-            let value = value.trim();
-            value.eq_ignore_ascii_case("Data") || value.eq_ignore_ascii_case("Unified")
-        }
-        Err(_) => true,
+fn holds_data(index_path: &mut PathBuf, scratch: &mut String) -> bool {
+    if !read_sysfs_into(index_path, "type", scratch) {
+        return true;
     }
+    let value = scratch.trim();
+    value.eq_ignore_ascii_case("Data") || value.eq_ignore_ascii_case("Unified")
 }
 
-fn read_shared_processors(index_path: &Path) -> Option<Box<[u32]>> {
-    parse_cpu_set(&fs::read_to_string(index_path.join("shared_cpu_list")).ok()?)
-        .map(Vec::into_boxed_slice)
+fn read_shared_processors(index_path: &mut PathBuf, scratch: &mut String) -> Option<Box<[u32]>> {
+    if !read_sysfs_into(index_path, "shared_cpu_list", scratch) {
+        return None;
+    }
+    parse_cpu_set(scratch).map(Vec::into_boxed_slice)
 }
 
-fn read_positive_usize(path: impl AsRef<Path>) -> Option<usize> {
-    let value = fs::read_to_string(path)
-        .ok()?
-        .trim()
-        .parse::<usize>()
-        .ok()?;
+fn read_positive_usize(
+    index_path: &mut PathBuf,
+    file_name: &str,
+    scratch: &mut String,
+) -> Option<usize> {
+    if !read_sysfs_into(index_path, file_name, scratch) {
+        return None;
+    }
+    let value = scratch.trim().parse::<usize>().ok()?;
     (value > 0).then_some(value)
 }
 
