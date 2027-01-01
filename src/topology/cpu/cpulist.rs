@@ -24,6 +24,48 @@ pub(crate) fn parse_cpu_list(cpulist: &str) -> Vec<u32> {
     processors
 }
 
+/// Visits each validated ascending disjoint range in a sysfs bitmap-list report
+/// without allocating a temporary `Vec<u32>`.
+///
+/// Linux `bitmap_list_string` emits decimal ids/ranges in ascending disjoint
+/// order. Each id is below the common allocation bound. An invalid token,
+/// overlap, reversal, or out-of-bound id invalidates the set.
+///
+/// Source: Linux v6.12 `lib/vsprintf.c`, `bitmap_list_string`.
+pub(super) fn visit_cpu_set_ranges(
+    cpulist: &str,
+    mut on_range: impl FnMut(RangeInclusive<u32>) -> Option<()>,
+) -> Option<()> {
+    let mut prev_end: Option<u32> = None;
+    for part in cpulist.trim().split(',') {
+        if !part
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        {
+            return None;
+        }
+        let range = processor_range(part)?;
+        if prev_end.is_some_and(|last| last >= *range.start()) {
+            return None;
+        }
+        prev_end = Some(*range.end());
+        on_range(range)?;
+    }
+    Some(())
+}
+
+/// Returns the maximum processor id in a validated sysfs bitmap-list report
+/// without allocating a `Vec<u32>`.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_cpu_set_max(cpulist: &str) -> Option<u32> {
+    let mut max_id = None;
+    visit_cpu_set_ranges(cpulist, |range| {
+        max_id = Some(*range.end());
+        Some(())
+    })?;
+    max_id
+}
+
 /// Parses a complete sysfs bitmap-list report, never its valid prefix.
 ///
 /// Linux `bitmap_list_string` emits decimal ids/ranges in ascending disjoint
@@ -35,19 +77,10 @@ pub(crate) fn parse_cpu_list(cpulist: &str) -> Vec<u32> {
 /// Source: Linux v6.12 `lib/vsprintf.c`, `bitmap_list_string`.
 pub(super) fn parse_cpu_set(cpulist: &str) -> Option<Vec<u32>> {
     let mut processors = Vec::new();
-    for part in cpulist.trim().split(',') {
-        if !part
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'-')
-        {
-            return None;
-        }
-        let range = processor_range(part)?;
-        if processors.last().is_some_and(|last| last >= range.start()) {
-            return None;
-        }
+    visit_cpu_set_ranges(cpulist, |range| {
         processors.extend(range);
-    }
+        Some(())
+    })?;
     Some(processors)
 }
 

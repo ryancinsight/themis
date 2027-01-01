@@ -28,11 +28,38 @@ pub(crate) fn detect_core_ids_from(
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_core_ids_from_records(
-    bytes: &[u8],
+pub(in crate::topology::cpu) fn detect_core_ids_from_entries(
+    entries: &[super::efficiency::records::ProcessorClass],
     logical_processors: usize,
 ) -> Option<Box<[CoreId]>> {
-    cores_from_processor_records(bytes, logical_processors)
+    cores_from_processor_entries(entries, logical_processors)
+}
+
+/// Assembles parsed Windows `RelationProcessorCore` entries into a core table.
+#[cfg(any(test, windows))]
+fn cores_from_processor_entries(
+    entries: &[super::efficiency::records::ProcessorClass],
+    logical_processors: usize,
+) -> Option<Box<[CoreId]>> {
+    const UNSET: u32 = u32::MAX;
+    if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
+        return None;
+    }
+    let mut raw = vec![UNSET; logical_processors];
+    let mut filled = 0usize;
+    for &entry in entries {
+        let slot = raw.get_mut(usize::try_from(entry.processor).ok()?)?;
+        if *slot == UNSET {
+            *slot = entry.core;
+            filled += 1;
+        } else if *slot != entry.core {
+            return None;
+        }
+    }
+    if filled != logical_processors {
+        return None;
+    }
+    dense_core_ids(&raw)
 }
 
 /// Assembles Windows `RelationProcessorCore` records into a core table.
@@ -42,22 +69,13 @@ pub(crate) fn detect_core_ids_from_records(
 /// the records do not cover exactly `0..logical_processors`: the same coverage
 /// rule the efficiency axis applies, for the same reason. A partial table would
 /// fabricate "distinct cores" over the processors it missed.
-#[cfg(any(test, windows))]
+#[cfg(test)]
 fn cores_from_processor_records(bytes: &[u8], logical_processors: usize) -> Option<Box<[CoreId]>> {
     if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
         return None;
     }
     let entries = super::efficiency::records::parse_processor_cores(bytes)?;
-    let mut raw: Vec<Option<u32>> = vec![None; logical_processors];
-    for entry in entries {
-        let slot = raw.get_mut(usize::try_from(entry.processor).ok()?)?;
-        match slot {
-            Some(existing) if *existing != entry.core => return None,
-            _ => *slot = Some(entry.core),
-        }
-    }
-    let raw = raw.into_iter().collect::<Option<Vec<u32>>>()?;
-    dense_core_ids(&raw)
+    cores_from_processor_entries(&entries, logical_processors)
 }
 
 /// Strictly parses a Linux `thread_siblings_list` value, rejecting empty
@@ -69,7 +87,8 @@ fn parse_strict_sibling_list(input: &str) -> Option<Vec<u32>> {
     if trimmed.is_empty() {
         return None;
     }
-    let mut cpus = Vec::new();
+    let mut cpus = Vec::with_capacity(2);
+    let mut strictly_sorted = true;
     for raw_part in trimmed.split(',') {
         let part = raw_part.trim();
         if part.is_empty() {
@@ -92,6 +111,9 @@ fn parse_strict_sibling_list(input: &str) -> Option<Vec<u32>> {
             if cpus.len().checked_add(count)? > MAX_PROCESSOR_ID {
                 return None;
             }
+            if cpus.last().is_some_and(|&last| last >= start) {
+                strictly_sorted = false;
+            }
             cpus.extend(start..=end);
         } else {
             if !part.bytes().all(|b| b.is_ascii_digit()) {
@@ -101,11 +123,16 @@ fn parse_strict_sibling_list(input: &str) -> Option<Vec<u32>> {
             if (id as usize) >= MAX_PROCESSOR_ID || cpus.len() >= MAX_PROCESSOR_ID {
                 return None;
             }
+            if cpus.last().is_some_and(|&last| last >= id) {
+                strictly_sorted = false;
+            }
             cpus.push(id);
         }
     }
-    cpus.sort_unstable();
-    cpus.dedup();
+    if !strictly_sorted {
+        cpus.sort_unstable();
+        cpus.dedup();
+    }
     Some(cpus)
 }
 
@@ -152,18 +179,19 @@ fn cores_from_sibling_lists(
 /// Compresses per-processor raw core values into dense ids ordered by each
 /// core's lowest processor, which is the order of first appearance.
 fn dense_core_ids(raw: &[u32]) -> Option<Box<[CoreId]>> {
-    let mut dense_of_raw: Vec<Option<u32>> = vec![None; raw.len()];
+    const UNSET: u32 = u32::MAX;
+    let mut dense_of_raw = vec![UNSET; raw.len()];
     let mut next = 0u32;
     let mut ids = Vec::with_capacity(raw.len());
     for &value in raw {
         // Raw values are record ordinals or processor ids, so they fit
         // `0..len`; a value outside that range came from a malformed table.
         let slot = dense_of_raw.get_mut(usize::try_from(value).ok()?)?;
-        if slot.is_none() {
-            *slot = Some(next);
+        if *slot == UNSET {
+            *slot = next;
             next = next.checked_add(1)?;
         }
-        ids.push(CoreId::new((*slot)?));
+        ids.push(CoreId::new(*slot));
     }
     (!ids.is_empty()).then(|| ids.into_boxed_slice())
 }

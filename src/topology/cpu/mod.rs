@@ -32,12 +32,11 @@ pub use binding::{
 #[cfg(all(feature = "std", windows))]
 pub(crate) use cache::detect_cache_levels;
 #[cfg(all(feature = "std", windows))]
-pub(crate) use efficiency::detect_efficiency_classes_from_records;
+use efficiency::detect_efficiency_classes_from_entries;
 pub use efficiency_view::{CpuEfficiencyView, EfficiencyTier};
 #[cfg(all(feature = "std", windows))]
-pub(crate) use smt::detect_core_ids_from_records;
+use smt::detect_core_ids_from_entries;
 pub use smt_view::CpuSmtView;
-pub use tables::{build_adjacent_nodes, build_node_to_index};
 // Integration tests consume the library without cfg(test). The explicit
 // testing feature exposes only these portable builders on other targets;
 // default production builds retain the existing host-backend gates.
@@ -46,7 +45,9 @@ pub use tables::{build_adjacent_nodes, build_node_to_index};
     feature = "testing",
     all(feature = "std", any(windows, target_os = "linux"))
 ))]
-pub use tables::{build_default_distance_row, build_processor_to_node};
+pub use tables::{
+    build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
+};
 pub use tables::{LOCAL_DISTANCE, REMOTE_DISTANCE};
 pub(crate) use topology::logical_processor_count;
 pub use topology::CpuTopology;

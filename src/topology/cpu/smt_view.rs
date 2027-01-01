@@ -31,18 +31,21 @@ impl<'topology> CpuSmtView<'topology> {
 
     /// Returns the per-processor core ids.
     #[must_use]
+    #[inline]
     pub const fn cores(self) -> &'topology [CoreId] {
         self.cores
     }
 
     /// Returns how many physical cores the snapshot's processors occupy.
     #[must_use]
+    #[inline]
     pub const fn physical_core_count(self) -> usize {
         self.core_count
     }
 
     /// Returns whether any core carries more than one logical processor.
     #[must_use]
+    #[inline]
     pub const fn has_smt(self) -> bool {
         self.cores.len() > self.core_count
     }
@@ -52,6 +55,7 @@ impl<'topology> CpuSmtView<'topology> {
     /// `None` means `processor` lies outside this topology snapshot; table
     /// presence itself was proven when this view was constructed.
     #[must_use]
+    #[inline]
     pub fn core_of(self, processor: u32) -> Option<CoreId> {
         self.cores.get(usize::try_from(processor).ok()?).copied()
     }
@@ -60,6 +64,7 @@ impl<'topology> CpuSmtView<'topology> {
     ///
     /// `None` when either lies outside the snapshot.
     #[must_use]
+    #[inline]
     pub fn are_siblings(self, a: u32, b: u32) -> Option<bool> {
         Some(self.core_of(a)? == self.core_of(b)?)
     }

@@ -1,7 +1,7 @@
 //! Linux sysfs CPU topology detection.
 
 use super::super::cache::detect_cache_levels_from;
-use super::super::cpulist::parse_cpu_set;
+use super::super::cpulist::{parse_cpu_set, parse_cpu_set_max};
 use super::super::efficiency::detect_efficiency_classes_from;
 use super::super::smt::detect_core_ids_from;
 use super::super::{
@@ -31,8 +31,7 @@ fn host_processor_span(cpu_root: &Path, processor_node_pairs: &[(u32, NumaNodeId
         .into_iter()
         .find_map(|name| {
             let text = fs::read_to_string(cpu_root.join(name)).ok()?;
-            let cpus = parse_cpu_set(&text)?;
-            let max_id = *cpus.last()?;
+            let max_id = parse_cpu_set_max(&text)?;
             usize::try_from(max_id).ok()?.checked_add(1)
         });
     let node_span = processor_node_pairs

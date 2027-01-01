@@ -108,13 +108,13 @@ fn parse_core_record(record: &[u8], core: u32, entries: &mut Vec<ProcessorClass>
     let before = entries.len();
     for group_index in 0..group_count {
         let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-        let mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
+        let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
         let group = usize::from(u16::from_ne_bytes(field::<2>(record, group_offset + 8)?));
-        for bit in 0..PROCESSORS_PER_GROUP {
-            if mask & (1u64 << bit) == 0 {
-                continue;
-            }
-            let processor = group.checked_mul(PROCESSORS_PER_GROUP)?.checked_add(bit)?;
+        let group_base = group.checked_mul(PROCESSORS_PER_GROUP)?;
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let processor = group_base.checked_add(bit)?;
             if processor >= MAX_PROCESSOR_ID {
                 return None;
             }

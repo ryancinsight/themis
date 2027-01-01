@@ -1,19 +1,29 @@
 //! Dense CPU topology lookup-table builders.
 
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "std", any(windows, target_os = "linux"))
+))]
 use super::super::types::NumaNode;
 use crate::law::NumaNodeId;
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "std", any(windows, target_os = "linux"))
+))]
 use crate::topology::MAX_NUMA_NODE_IDS;
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), test))]
 extern crate alloc;
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), test))]
 use alloc::boxed::Box;
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), test))]
 use alloc::vec;
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), test))]
 use alloc::vec::Vec;
 
 pub const LOCAL_DISTANCE: u32 = 10;
@@ -37,10 +47,11 @@ pub(in crate::topology) const fn default_distance(from_index: usize, to_index: u
 ))]
 #[must_use]
 pub fn build_default_distance_row(node_count: usize, from_index: usize) -> Box<[u32]> {
-    (0..node_count)
-        .map(|to_index| default_distance(from_index, to_index))
-        .collect::<Vec<_>>()
-        .into_boxed_slice()
+    let mut row = vec![REMOTE_DISTANCE; node_count];
+    if let Some(slot) = row.get_mut(from_index) {
+        *slot = LOCAL_DISTANCE;
+    }
+    row.into_boxed_slice()
 }
 
 /// Builds the processor-to-NUMA-node lookup table from `mappings`.
@@ -99,6 +110,11 @@ pub fn build_processor_to_node(
 ///
 /// Panics if the maximum node id reaches the 1024-node hard cap, or if two
 /// nodes share an id.
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "std", any(windows, target_os = "linux"))
+))]
 #[must_use]
 pub fn build_node_to_index(nodes: &[NumaNode]) -> Box<[usize]> {
     let max_node = nodes.iter().map(|node| node.id.index()).max().unwrap_or(0);
@@ -125,7 +141,7 @@ pub fn build_node_to_index(nodes: &[NumaNode]) -> Box<[usize]> {
 /// A distance row is indexed **dense-by-node-id** when it is long enough to
 /// cover the largest node id in the topology, and **compact-by-position**
 /// otherwise; a missing entry falls back to [`default_distance`]. This is the
-/// single rule used by [`build_adjacent_nodes`] and by
+/// single rule used by `build_adjacent_nodes` and by
 /// [`CpuTopology::distance`](crate::CpuTopology::distance).
 #[inline]
 pub(crate) fn distance_from_row(
@@ -149,17 +165,20 @@ pub(crate) fn distance_from_row(
 /// Fills one source node's adjacency row into `out`, nearest first, returning
 /// how many entries were written.
 ///
-/// `out` must have room for every node other than `from_index` — that is, at
-/// least `nodes.len() - 1` entries. The caller picks the scratch storage (a
-/// fixed stack array for small topologies, one reused heap `Vec` otherwise), so
-/// both arms of [`build_adjacent_nodes`] share this single implementation of
-/// the row semantics.
+/// Each entry packs `(distance << 32) | to_index` into a `u64` so an in-place
+/// `sort_unstable()` preserves the exact stable tie-breaking order of
+/// `nodes.iter().enumerate()` without allocating merge-sort scratch memory.
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "std", any(windows, target_os = "linux"))
+))]
 fn fill_adjacency_row(
     from_index: usize,
     from_node: &NumaNode,
     nodes: &[NumaNode],
     max_node_id: usize,
-    out: &mut [(NumaNodeId, u32)],
+    out: &mut [u64],
 ) -> usize {
     let mut count = 0;
     for (to_index, to_node) in nodes.iter().enumerate() {
@@ -171,11 +190,17 @@ fn fill_adjacency_row(
                 to_index,
                 from_index,
             );
-            out[count] = (to_node.id, distance);
+            // `nodes.len()` is bounded by `MAX_NUMA_NODE_IDS` (1024), so
+            // `to_index` always fits in the low 32 bits.
+            #[allow(clippy::cast_possible_truncation)]
+            let packed = (u64::from(distance) << 32) | u64::from(to_index as u32);
+            out[count] = packed;
             count += 1;
         }
     }
-    out[..count].sort_by_key(|(_, distance)| *distance);
+    if count > 1 {
+        out[..count].sort_unstable();
+    }
     count
 }
 
@@ -183,6 +208,11 @@ fn fill_adjacency_row(
 /// `node_count * (node_count - 1)`: for each source node, the other nodes
 /// sorted by distance (closest first). Uses the explicit `distances` vector
 /// when present, falling back to `default_distance` otherwise.
+#[cfg(any(
+    test,
+    feature = "testing",
+    all(feature = "std", any(windows, target_os = "linux"))
+))]
 #[must_use]
 pub fn build_adjacent_nodes(nodes: &[NumaNode]) -> Box<[NumaNodeId]> {
     const STACK_LIMIT: usize = 128;
@@ -191,25 +221,32 @@ pub fn build_adjacent_nodes(nodes: &[NumaNode]) -> Box<[NumaNodeId]> {
     if node_count <= 1 {
         return Box::default();
     }
+    if node_count == 2 {
+        return Box::new([nodes[1].id, nodes[0].id]);
+    }
     let max_node_id = nodes.iter().map(|node| node.id.index()).max().unwrap_or(0);
     let stride = node_count - 1;
     let mut flat = Vec::with_capacity(node_count * stride);
     if node_count <= STACK_LIMIT {
-        let mut adjacent = [(NumaNodeId::ZERO, 0u32); STACK_LIMIT];
+        let mut adjacent = [0u64; STACK_LIMIT];
         for (from_index, from_node) in nodes.iter().enumerate() {
             let count =
                 fill_adjacency_row(from_index, from_node, nodes, max_node_id, &mut adjacent);
-            for &(node_id, _) in adjacent.iter().take(count) {
-                flat.push(node_id);
+            for &packed in adjacent.iter().take(count) {
+                #[allow(clippy::cast_possible_truncation)]
+                let to_index = (packed as u32) as usize;
+                flat.push(nodes[to_index].id);
             }
         }
     } else {
-        let mut adjacent = vec![(NumaNodeId::ZERO, 0u32); stride];
+        let mut adjacent = vec![0u64; stride];
         for (from_index, from_node) in nodes.iter().enumerate() {
             let count =
                 fill_adjacency_row(from_index, from_node, nodes, max_node_id, &mut adjacent);
-            for &(node_id, _) in adjacent.iter().take(count) {
-                flat.push(node_id);
+            for &packed in adjacent.iter().take(count) {
+                #[allow(clippy::cast_possible_truncation)]
+                let to_index = (packed as u32) as usize;
+                flat.push(nodes[to_index].id);
             }
         }
     }

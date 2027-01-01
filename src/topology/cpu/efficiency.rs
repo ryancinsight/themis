@@ -42,17 +42,18 @@ pub(crate) fn detect_efficiency_classes_from(
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_efficiency_classes_from_records(
-    bytes: &[u8],
+pub(in crate::topology::cpu) fn detect_efficiency_classes_from_entries(
+    entries: &[records::ProcessorClass],
     logical_processors: usize,
 ) -> Option<Box<[EfficiencyClass]>> {
-    classes_from_processor_records(bytes, logical_processors)
+    classes_from_processor_entries(entries, logical_processors)
 }
 
 /// Ranks raw per-processor capability values into a class table.
 ///
 /// `raw` must already cover exactly `0..logical_processors`; the length check
 /// here is the last gate before the table becomes public data.
+#[cfg(any(test, target_os = "linux"))]
 fn classes_from_capacities(
     raw: &[u32],
     logical_processors: usize,
@@ -66,6 +67,37 @@ fn classes_from_capacities(
     rank::dense_ranks(raw)
 }
 
+/// Assembles parsed Windows `RelationProcessorCore` entries into a class table.
+#[cfg(any(test, windows))]
+fn classes_from_processor_entries(
+    entries: &[records::ProcessorClass],
+    logical_processors: usize,
+) -> Option<Box<[EfficiencyClass]>> {
+    if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
+        return None;
+    }
+    let mut raw = vec![0u8; logical_processors];
+    let mut seen = vec![false; logical_processors];
+    let mut filled = 0usize;
+    for &entry in entries {
+        let idx = usize::try_from(entry.processor).ok()?;
+        let slot_seen = seen.get_mut(idx)?;
+        if *slot_seen {
+            if raw[idx] != entry.raw_class {
+                return None;
+            }
+        } else {
+            *slot_seen = true;
+            raw[idx] = entry.raw_class;
+            filled += 1;
+        }
+    }
+    if filled != logical_processors {
+        return None;
+    }
+    rank::dense_ranks_u8(&raw)
+}
+
 /// Assembles Windows `RelationProcessorCore` records into a class table.
 ///
 /// Separated from the call that produces `bytes` so the whole path from
@@ -76,7 +108,7 @@ fn classes_from_capacities(
 /// `0..logical_processors` (for example, if a host reports an incomplete core
 /// table or a different processor numbering than the NUMA backend). Absence
 /// there is the wrong answer withheld.
-#[cfg(any(test, windows))]
+#[cfg(test)]
 fn classes_from_processor_records(
     bytes: &[u8],
     logical_processors: usize,
@@ -85,19 +117,7 @@ fn classes_from_processor_records(
         return None;
     }
     let entries = records::parse_processor_cores(bytes)?;
-    let mut raw: Vec<Option<u8>> = vec![None; logical_processors];
-    for entry in entries {
-        let slot = raw.get_mut(usize::try_from(entry.processor).ok()?)?;
-        match slot {
-            Some(existing) if *existing != entry.raw_class => return None,
-            _ => *slot = Some(entry.raw_class),
-        }
-    }
-    let raw: Vec<u32> = raw
-        .into_iter()
-        .map(|class| class.map(u32::from))
-        .collect::<Option<Vec<u32>>>()?;
-    classes_from_capacities(&raw, logical_processors)
+    classes_from_processor_entries(&entries, logical_processors)
 }
 
 #[cfg(test)]
