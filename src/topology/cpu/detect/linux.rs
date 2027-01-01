@@ -5,8 +5,7 @@ use super::super::cpulist::{parse_cpu_set, parse_cpu_set_max};
 use super::super::efficiency::detect_efficiency_classes_from;
 use super::super::smt::detect_core_ids_from;
 use super::super::{
-    build_adjacent_nodes, build_default_distance_row, build_node_to_index, build_processor_to_node,
-    logical_processor_count, CpuTopology,
+    build_default_distance_row, build_processor_to_node, logical_processor_count, CpuTopology,
 };
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
 use crate::topology::types::NumaNode;
@@ -168,15 +167,20 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     }
 
     let logical_processors = host_processor_span(&cpu_root, &processor_node_pairs);
-    let processor_to_node = build_processor_to_node(logical_processors, &processor_node_pairs);
-    let node_to_index = build_node_to_index(&numa_nodes);
-    let adjacent_nodes = build_adjacent_nodes(&numa_nodes);
+    let is_uniform_node_zero = numa_nodes.len() == 1
+        && numa_nodes[0].id == NumaNodeId::ZERO
+        && numa_nodes[0].processors.len() == logical_processors
+        && numa_nodes[0]
+            .processors
+            .iter()
+            .enumerate()
+            .all(|(i, &p)| p as usize == i);
+    let processor_to_node = (!is_uniform_node_zero)
+        .then(|| build_processor_to_node(logical_processors, &processor_node_pairs));
     CpuTopology::from_tables(
         TopologyEpoch::INITIAL,
         numa_nodes.into_boxed_slice(),
         processor_to_node,
-        node_to_index,
-        adjacent_nodes,
         logical_processors,
         super::super::topology::CpuExtras::from_parts(
             detect_cache_levels_from(&cpu_root),
