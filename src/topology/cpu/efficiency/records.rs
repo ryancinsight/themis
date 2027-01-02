@@ -30,8 +30,7 @@
 //! reports absence rather than misreading a 32-bit buffer.
 
 use crate::topology::cpu::detect::windows::{
-    field, visit_group_affinity_processors, visit_slpi_ex_records, GROUP_AFFINITY_BYTES,
-    PROCESSORS_PER_GROUP,
+    field, visit_group_affinity_processors, visit_slpi_ex_records, PROCESSORS_PER_GROUP,
 };
 use crate::topology::MAX_PROCESSOR_ID;
 
@@ -132,7 +131,8 @@ pub(in crate::topology::cpu) fn parse_processor_cores(bytes: &[u8]) -> Option<Ve
 /// drive the whole path from platform bytes to public accessor.
 #[cfg(test)]
 pub(in crate::topology::cpu) mod fixtures {
-    use super::{GROUP_AFFINITY_BYTES, RELATION_PROCESSOR_CORE};
+    use super::RELATION_PROCESSOR_CORE;
+    use crate::topology::cpu::detect::windows::GROUP_AFFINITY_BYTES;
 
     /// `LOGICAL_PROCESSOR_RELATIONSHIP::RelationCache`, an unrelated record the
     /// same call family returns. Present in fixtures to prove the walker steps
