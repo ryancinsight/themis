@@ -94,8 +94,8 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
         });
     }
 
-    let mut cpu = 0u32;
-    let mut node = 0u32;
+    let mut cpu: core::ffi::c_uint = 0;
+    let mut node: core::ffi::c_uint = 0;
     let node_out = match scope {
         ProbeScope::ProcessorOnly => core::ptr::null_mut(),
         ProbeScope::ProcessorAndNode => core::ptr::addr_of_mut!(node),
@@ -104,8 +104,10 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
     #[cfg(all(target_env = "gnu", not(target_feature = "crt-static")))]
     let status = {
         use core::sync::atomic::{AtomicPtr, Ordering};
-        type GetcpuFn =
-            unsafe extern "C" fn(*mut u32, *mut u32, *mut core::ffi::c_void) -> core::ffi::c_int;
+        type GetcpuFn = unsafe extern "C" fn(
+            *mut core::ffi::c_uint,
+            *mut core::ffi::c_uint,
+        ) -> core::ffi::c_int;
         static UNAVAILABLE: u8 = 0;
         static GETCPU_FN: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -140,19 +142,14 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
         } else {
             // SAFETY: `sym` was returned by `dlsym(RTLD_DEFAULT, "getcpu")`
             // and published with `Release` / loaded with `Acquire`, preserving
-            // its provenance. The resolved symbol matches glibc's
-            // `int getcpu(unsigned *cpu, unsigned *node, struct getcpu_cache *tcache)`
-            // signature and routes through vDSO. `cpu` and `node_out` are
-            // valid, aligned locals (or null for `node_out`).
+            // its provenance. The resolved symbol matches glibc's 2-argument
+            // wrapper `int getcpu(unsigned int *cpu, unsigned int *node)`
+            // (added in glibc 2.29; distinct from the 3-argument `SYS_getcpu`
+            // kernel syscall) and routes through vDSO. `cpu` and `node_out`
+            // are valid, aligned `c_uint` locals (or null for `node_out`).
             let getcpu: GetcpuFn =
                 unsafe { core::mem::transmute::<*mut core::ffi::c_void, GetcpuFn>(sym) };
-            unsafe {
-                core::ffi::c_long::from(getcpu(
-                    core::ptr::addr_of_mut!(cpu),
-                    node_out,
-                    core::ptr::null_mut(),
-                ))
-            }
+            unsafe { core::ffi::c_long::from(getcpu(core::ptr::addr_of_mut!(cpu), node_out)) }
         }
     };
 
