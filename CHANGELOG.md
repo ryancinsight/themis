@@ -4,6 +4,10 @@
 
 ### Added
 
+- Allocation-free, uncached native page residency queries with defaults disabled.
+  Typed results distinguish local, remote, unknown and unsupported observations.
+  Linux uses the existing libc syscall provider; Windows uses working-set reports.
+
 - **`EfficiencyTier`.** `CpuEfficiencyView::tier` and `processor_tier` name a
   class as performance (highest of several), efficiency (rank 0 of several),
   intermediate (between) or uniform (the only class of a homogeneous host);
