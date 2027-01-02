@@ -19,9 +19,9 @@ const CACHE_DATA: u32 = 2;
 const CACHE_PREFIX_BYTES: usize = 32;
 const GROUP_AFFINITY_BYTES: usize = 16;
 const GROUP_MASK_OFFSET: usize = RECORD_HEADER_BYTES + CACHE_PREFIX_BYTES;
-const MAX_GROUPS: usize = 64;
 #[cfg(windows)]
-const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+use crate::topology::cpu::detect::windows::MAX_BUFFER_BYTES;
+use crate::topology::cpu::detect::windows::MAX_GROUPS;
 
 #[cfg(windows)]
 pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
@@ -275,5 +275,23 @@ mod tests {
         // Group 512 puts processor 32768 out of range — must reject entire record.
         record[second + 8..second + 10].copy_from_slice(&512u16.to_ne_bytes());
         assert!(parse_cache_record(&record).is_none());
+    }
+
+    #[test]
+    fn aligned_group_and_buffer_bounds_match_max_processor_id() {
+        use crate::topology::cpu::detect::windows::MAX_BUFFER_BYTES;
+        use crate::topology::MAX_PROCESSOR_ID;
+
+        assert_eq!(super::MAX_GROUPS, MAX_PROCESSOR_ID / 64);
+        assert_eq!(super::MAX_GROUPS, 512);
+        assert_eq!(MAX_BUFFER_BYTES, 8 * 1024 * 1024);
+
+        let last_group = u16::try_from(super::MAX_GROUPS - 1).expect("fits in u16");
+        let mut record = cache_record(3, 33_554_432, 64, super::CACHE_UNIFIED);
+        record[GROUP_MASK_OFFSET..GROUP_MASK_OFFSET + 8].copy_from_slice(&1u64.to_ne_bytes());
+        record[GROUP_MASK_OFFSET + 8..GROUP_MASK_OFFSET + 10]
+            .copy_from_slice(&last_group.to_ne_bytes());
+        let level = parse_cache_record(&record).expect("highest valid group succeeds");
+        assert_eq!(&*level.shared_processors, &[u32::from(last_group) * 64]);
     }
 }
