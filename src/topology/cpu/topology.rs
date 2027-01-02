@@ -714,3 +714,15 @@ pub(crate) fn logical_processor_count() -> usize {
         1
     }
 }
+
+#[cfg(all(feature = "std", any(target_os = "linux", windows)))]
+pub(crate) fn is_uniform_node_zero(numa_nodes: &[NumaNode], logical_processors: usize) -> bool {
+    numa_nodes.len() == 1
+        && numa_nodes[0].id == NumaNodeId::ZERO
+        && numa_nodes[0].processors.len() == logical_processors
+        && numa_nodes[0]
+            .processors
+            .iter()
+            .enumerate()
+            .all(|(i, &p)| usize::try_from(p).ok() == Some(i))
+}

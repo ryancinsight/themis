@@ -1,11 +1,9 @@
 //! Windows logical-processor cache discovery.
 
 use crate::topology::types::CacheLevel;
-use crate::topology::MAX_PROCESSOR_ID;
 
 #[cfg(any(windows, test))]
 const RELATION_CACHE: u32 = 2;
-const RECORD_HEADER_BYTES: usize = 8;
 /// `PROCESSOR_CACHE_TYPE` offset within a `SYSTEM_LOGICAL_PROCESSOR_
 /// INFORMATION_EX` cache record: the 8-byte record header, then
 /// `CACHE_RELATIONSHIP`'s `Level`, `Associativity`, `LineSize`, and
@@ -17,11 +15,11 @@ const CACHE_TYPE_OFFSET: usize = 16;
 const CACHE_UNIFIED: u32 = 0;
 const CACHE_DATA: u32 = 2;
 const CACHE_PREFIX_BYTES: usize = 32;
-const GROUP_AFFINITY_BYTES: usize = 16;
+use crate::topology::cpu::detect::windows::{
+    field, visit_group_affinity_processors, visit_slpi_ex_records, GROUP_AFFINITY_BYTES,
+    MAX_GROUPS, RECORD_HEADER_BYTES,
+};
 const GROUP_MASK_OFFSET: usize = RECORD_HEADER_BYTES + CACHE_PREFIX_BYTES;
-#[cfg(any(windows, test))]
-use crate::topology::cpu::detect::windows::MAX_BUFFER_BYTES;
-use crate::topology::cpu::detect::windows::MAX_GROUPS;
 
 #[cfg(windows)]
 pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
@@ -31,27 +29,15 @@ pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
 
 #[cfg(any(windows, test))]
 fn parse_records(bytes: &[u8]) -> Option<Box<[CacheLevel]>> {
-    let mut offset = 0usize;
     let mut collector = super::CacheLevelCollector::new();
-    while offset < bytes.len() {
-        let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
-        let record_size =
-            usize::try_from(u32::from_ne_bytes(field::<4>(bytes, offset + 4)?)).ok()?;
-        if !(RECORD_HEADER_BYTES..=MAX_BUFFER_BYTES).contains(&record_size)
-            || record_size > bytes.len().saturating_sub(offset)
-        {
-            return None;
-        }
-        if relationship == RELATION_CACHE {
-            let record = bytes.get(offset..offset + record_size)?;
-            if let Some(level) = parse_cache_record(record) {
-                if !collector.push(level) {
-                    return None;
-                }
+    visit_slpi_ex_records(bytes, RELATION_CACHE, |record| {
+        if let Some(level) = parse_cache_record(record) {
+            if !collector.push(level) {
+                return None;
             }
         }
-        offset = offset.checked_add(record_size)?;
-    }
+        Some(())
+    })?;
     collector.finish()
 }
 
@@ -97,32 +83,17 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
     } else {
         raw_group_count
     };
-    if group_count > MAX_GROUPS {
-        return None;
-    }
-
-    let group_bytes = group_count.checked_mul(GROUP_AFFINITY_BYTES)?;
-    let group_end = GROUP_MASK_OFFSET.checked_add(group_bytes)?;
-    if group_end > record.len() {
-        return None;
-    }
     let mut shared_processors = Vec::new();
-    for group_index in 0..group_count {
-        let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-        let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
-        let group = u16::from_ne_bytes(field::<2>(record, group_offset + 8)?);
-        let group_base = usize::from(group).checked_mul(64)?;
-        shared_processors.reserve(mask.count_ones() as usize);
-        while mask != 0 {
-            let bit = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            let processor = group_base.checked_add(bit)?;
-            if processor >= MAX_PROCESSOR_ID {
-                return None;
-            }
-            shared_processors.push(u32::try_from(processor).ok()?);
-        }
-    }
+    visit_group_affinity_processors(
+        record,
+        GROUP_MASK_OFFSET,
+        group_count,
+        MAX_GROUPS,
+        |processor| {
+            shared_processors.push(processor);
+            Some(())
+        },
+    )?;
     if shared_processors.is_empty() {
         return None;
     }
@@ -137,10 +108,6 @@ fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
         line_bytes: (line_size > 0).then_some(line_size),
         shared_processors: shared_processors.into_boxed_slice(),
     })
-}
-
-fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
-    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
 }
 
 #[cfg(test)]

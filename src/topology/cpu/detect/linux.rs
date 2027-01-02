@@ -122,7 +122,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
 
     let mut numa_nodes = Vec::with_capacity(node_ids.len());
     let mut processor_node_pairs = Vec::new();
-    let mut claimed = [0u64; MAX_PROCESSOR_ID / 64];
+    let mut claimed = super::ProcessorClaimSet::new();
 
     for (from_index, node_id_raw) in node_ids.iter().enumerate() {
         let node_id = NumaNodeId::new(*node_id_raw);
@@ -133,20 +133,7 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
         // Prune malformed overlapping claims from later nodes so
         // `numa_nodes()` and `processor_to_numa_node()` stay consistent
         // without panicking `detect()`.
-        processors.retain(|&processor| {
-            let Ok(idx) = usize::try_from(processor) else {
-                return false;
-            };
-            let Some(word) = claimed.get_mut(idx / 64) else {
-                return false;
-            };
-            let bit = 1u64 << (idx % 64);
-            if *word & bit != 0 {
-                return false;
-            }
-            *word |= bit;
-            true
-        });
+        claimed.retain_unclaimed(&mut processors);
 
         for processor in &processors {
             processor_node_pairs.push((*processor, node_id));
@@ -167,14 +154,8 @@ fn detect_from(sysfs_root: &Path) -> CpuTopology {
     }
 
     let logical_processors = host_processor_span(&cpu_root, &processor_node_pairs);
-    let is_uniform_node_zero = numa_nodes.len() == 1
-        && numa_nodes[0].id == NumaNodeId::ZERO
-        && numa_nodes[0].processors.len() == logical_processors
-        && numa_nodes[0]
-            .processors
-            .iter()
-            .enumerate()
-            .all(|(i, &p)| p as usize == i);
+    let is_uniform_node_zero =
+        super::super::topology::is_uniform_node_zero(&numa_nodes, logical_processors);
     let processor_to_node = (!is_uniform_node_zero)
         .then(|| build_processor_to_node(logical_processors, &processor_node_pairs));
     CpuTopology::from_tables(

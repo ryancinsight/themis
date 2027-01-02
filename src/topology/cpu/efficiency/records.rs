@@ -29,24 +29,21 @@
 //! This walker reads the 64-bit `KAFFINITY` layout. The Windows entry point
 //! reports absence rather than misreading a 32-bit buffer.
 
+use crate::topology::cpu::detect::windows::{
+    field, visit_group_affinity_processors, visit_slpi_ex_records, PROCESSORS_PER_GROUP,
+};
 use crate::topology::MAX_PROCESSOR_ID;
 
 /// `LOGICAL_PROCESSOR_RELATIONSHIP::RelationProcessorCore`.
 pub(super) const RELATION_PROCESSOR_CORE: u32 = 0;
 
-const RECORD_HEADER_BYTES: usize = 8;
 const EFFICIENCY_CLASS_OFFSET: usize = 9;
 const GROUP_COUNT_OFFSET: usize = 30;
 const GROUP_MASK_OFFSET: usize = 32;
-/// `GROUP_AFFINITY` size under a 64-bit `KAFFINITY`.
-pub(super) const GROUP_AFFINITY_BYTES: usize = 16;
-/// Logical processors addressed by one `KAFFINITY` mask, hence one group.
-const PROCESSORS_PER_GROUP: usize = 64;
 /// A core belongs to exactly one processor group, so `GroupCount` is 1 for a
 /// `RelationProcessorCore` record. Accept a small excess rather than rejecting
 /// a future record shape outright, but never an unbounded one.
 const MAX_GROUPS_PER_CORE: usize = 64;
-use crate::topology::cpu::detect::windows::MAX_BUFFER_BYTES;
 
 /// One logical processor, the raw `EfficiencyClass` byte of its core, and
 /// which core record it came from.
@@ -65,96 +62,68 @@ pub(in crate::topology::cpu) struct ProcessorClass {
 const _: () =
     assert!(MAX_PROCESSOR_ID % PROCESSORS_PER_GROUP == 0 && MAX_PROCESSOR_ID.is_power_of_two());
 
-/// Walks a `RelationProcessorCore` buffer into per-processor class bytes.
+/// Streams a `RelationProcessorCore` buffer into `on_entry` without allocating
+/// an intermediate `Vec<ProcessorClass>`.
 ///
 /// Returns `None` on a malformed buffer — a record shorter than its header, a
-/// record running past the buffer, a zero or oversized `GroupCount`, or a
-/// truncated affinity array. A malformed record is not skipped past: a partial
-/// class table would be a fabricated split over the processors it did cover.
-pub(in crate::topology::cpu) fn parse_processor_cores(bytes: &[u8]) -> Option<Vec<ProcessorClass>> {
-    if bytes.is_empty() || bytes.len() > MAX_BUFFER_BYTES {
-        return None;
-    }
-    let mut offset = 0usize;
-    let raw_cap = (bytes.len() / 64).min(MAX_PROCESSOR_ID);
-    let initial_cap = if raw_cap == 0 {
-        0
-    } else {
-        raw_cap.next_power_of_two()
-    };
-    let mut entries = Vec::with_capacity(initial_cap);
+/// record running past the buffer, a zero or oversized `GroupCount`, a
+/// truncated affinity array, or duplicate/out-of-range processors.
+pub(in crate::topology::cpu) fn visit_processor_cores<F>(
+    bytes: &[u8],
+    mut on_entry: F,
+) -> Option<()>
+where
+    F: FnMut(ProcessorClass) -> Option<()>,
+{
     let mut seen = [0u64; MAX_PROCESSOR_ID / PROCESSORS_PER_GROUP];
+    let mut total_entries = 0usize;
     let mut core = 0u32;
 
-    while offset < bytes.len() {
-        let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
-        let record_size =
-            usize::try_from(u32::from_ne_bytes(field::<4>(bytes, offset + 4)?)).ok()?;
-        if !(RECORD_HEADER_BYTES..=MAX_BUFFER_BYTES).contains(&record_size)
-            || record_size > bytes.len().saturating_sub(offset)
-        {
+    visit_slpi_ex_records(bytes, RELATION_PROCESSOR_CORE, |record| {
+        let raw_class = *record.get(EFFICIENCY_CLASS_OFFSET)?;
+        let group_count = usize::from(u16::from_ne_bytes(field::<2>(record, GROUP_COUNT_OFFSET)?));
+        let before = total_entries;
+        visit_group_affinity_processors(
+            record,
+            GROUP_MASK_OFFSET,
+            group_count,
+            MAX_GROUPS_PER_CORE,
+            |processor| {
+                let proc_idx = usize::try_from(processor).ok()?;
+                let word = seen.get_mut(proc_idx / PROCESSORS_PER_GROUP)?;
+                let proc_bit = 1u64 << (proc_idx % PROCESSORS_PER_GROUP);
+                if *word & proc_bit != 0 || total_entries >= MAX_PROCESSOR_ID {
+                    return None;
+                }
+                *word |= proc_bit;
+                total_entries += 1;
+                on_entry(ProcessorClass {
+                    processor,
+                    raw_class,
+                    core,
+                })
+            },
+        )?;
+        if total_entries == before {
             return None;
         }
-        if relationship == RELATION_PROCESSOR_CORE {
-            let record = bytes.get(offset..offset.checked_add(record_size)?)?;
-            parse_core_record(record, core, &mut seen, &mut entries)?;
-            core = core.checked_add(1)?;
-        }
-        offset = offset.checked_add(record_size)?;
-    }
+        core = core.checked_add(1)?;
+        Some(())
+    })?;
 
-    (!entries.is_empty()).then_some(entries)
+    (total_entries > 0).then_some(())
 }
 
-fn parse_core_record(
-    record: &[u8],
-    core: u32,
-    seen: &mut [u64; MAX_PROCESSOR_ID / PROCESSORS_PER_GROUP],
-    entries: &mut Vec<ProcessorClass>,
-) -> Option<()> {
-    let raw_class = *record.get(EFFICIENCY_CLASS_OFFSET)?;
-    let group_count = usize::from(u16::from_ne_bytes(field::<2>(record, GROUP_COUNT_OFFSET)?));
-    if !(1..=MAX_GROUPS_PER_CORE).contains(&group_count) {
-        return None;
-    }
-
-    let group_bytes = group_count.checked_mul(GROUP_AFFINITY_BYTES)?;
-    if GROUP_MASK_OFFSET.checked_add(group_bytes)? > record.len() {
-        return None;
-    }
-
-    let before = entries.len();
-    for group_index in 0..group_count {
-        let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-        let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
-        let group = usize::from(u16::from_ne_bytes(field::<2>(record, group_offset + 8)?));
-        let group_base = group.checked_mul(PROCESSORS_PER_GROUP)?;
-        while mask != 0 {
-            let bit = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            let processor = group_base.checked_add(bit)?;
-            if processor >= MAX_PROCESSOR_ID {
-                return None;
-            }
-            let word = seen.get_mut(processor / PROCESSORS_PER_GROUP)?;
-            let proc_bit = 1u64 << (processor % PROCESSORS_PER_GROUP);
-            if *word & proc_bit != 0 || entries.len() >= MAX_PROCESSOR_ID {
-                return None;
-            }
-            *word |= proc_bit;
-            entries.push(ProcessorClass {
-                processor: u32::try_from(processor).ok()?,
-                raw_class,
-                core,
-            });
-        }
-    }
-
-    (entries.len() > before).then_some(())
-}
-
-fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
-    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
+/// Walks a `RelationProcessorCore` buffer into per-processor class bytes for
+/// unit tests.
+#[cfg(test)]
+pub(in crate::topology::cpu) fn parse_processor_cores(bytes: &[u8]) -> Option<Vec<ProcessorClass>> {
+    let mut entries = Vec::new();
+    visit_processor_cores(bytes, |entry| {
+        entries.push(entry);
+        Some(())
+    })?;
+    Some(entries)
 }
 
 /// Recorded `GetLogicalProcessorInformationEx` buffers used by the parser and
@@ -162,7 +131,8 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
 /// drive the whole path from platform bytes to public accessor.
 #[cfg(test)]
 pub(in crate::topology::cpu) mod fixtures {
-    use super::{GROUP_AFFINITY_BYTES, RELATION_PROCESSOR_CORE};
+    use super::RELATION_PROCESSOR_CORE;
+    use crate::topology::cpu::detect::windows::GROUP_AFFINITY_BYTES;
 
     /// `LOGICAL_PROCESSOR_RELATIONSHIP::RelationCache`, an unrelated record the
     /// same call family returns. Present in fixtures to prove the walker steps
