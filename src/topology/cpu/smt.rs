@@ -78,62 +78,160 @@ fn cores_from_processor_records(bytes: &[u8], logical_processors: usize) -> Opti
     cores_from_processor_entries(&entries, logical_processors)
 }
 
-/// Strictly parses a Linux `thread_siblings_list` value, rejecting empty
-/// tokens, non-digit characters, reversed ranges, out-of-range IDs
-/// (`>= MAX_PROCESSOR_ID`), and lists expanding past `MAX_PROCESSOR_ID`.
+/// Strictly parses a decimal processor id token containing only ASCII digits.
 #[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
-fn parse_strict_sibling_list(input: &str) -> Option<Vec<u32>> {
+fn parse_strict_cpu_id(token: &str) -> Option<u32> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    token.parse::<u32>().ok()
+}
+
+/// Strictly parses a Linux `thread_siblings_list` value into `out_members`,
+/// deduplicating on the fly via `seen_stamp`/`stamp` and returning the minimum
+/// processor id seen.
+///
+/// Rejects empty tokens, non-digit characters, reversed ranges, out-of-range
+/// IDs (`>= logical_processors`), and lists expanding past `MAX_PROCESSOR_ID`.
+#[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
+fn parse_strict_sibling_list_into(
+    input: &str,
+    logical_processors: usize,
+    stamp: u32,
+    seen_stamp: &mut [u32],
+    out_members: &mut Vec<u32>,
+) -> Option<u32> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mut cpus = Vec::with_capacity(2);
-    let mut strictly_sorted = true;
+    out_members.clear();
+    let mut expanded_count = 0usize;
+    let mut min_id = u32::MAX;
     for raw_part in trimmed.split(',') {
         let part = raw_part.trim();
         if part.is_empty() {
             return None;
         }
-        if let Some((start_s, end_s)) = part.split_once('-') {
-            if start_s.is_empty()
-                || end_s.is_empty()
-                || !start_s.bytes().all(|b| b.is_ascii_digit())
-                || !end_s.bytes().all(|b| b.is_ascii_digit())
-            {
+        let (start, end) = if let Some((start_s, end_s)) = part.split_once('-') {
+            let start = parse_strict_cpu_id(start_s)?;
+            let end = parse_strict_cpu_id(end_s)?;
+            if start > end {
                 return None;
             }
-            let start = start_s.parse::<u32>().ok()?;
-            let end = end_s.parse::<u32>().ok()?;
-            if start > end || (end as usize) >= MAX_PROCESSOR_ID {
-                return None;
-            }
-            let count = (end - start).checked_add(1)? as usize;
-            if cpus.len().checked_add(count)? > MAX_PROCESSOR_ID {
-                return None;
-            }
-            if cpus.last().is_some_and(|&last| last >= start) {
-                strictly_sorted = false;
-            }
-            cpus.extend(start..=end);
+            (start, end)
         } else {
-            if !part.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
+            let id = parse_strict_cpu_id(part)?;
+            (id, id)
+        };
+        if usize::try_from(end).ok()? >= logical_processors {
+            return None;
+        }
+        let count = usize::try_from(end.checked_sub(start)?.checked_add(1)?).ok()?;
+        expanded_count = expanded_count.checked_add(count)?;
+        if expanded_count > MAX_PROCESSOR_ID {
+            return None;
+        }
+        for id in start..=end {
+            let idx = usize::try_from(id).ok()?;
+            let slot = seen_stamp.get_mut(idx)?;
+            if *slot != stamp {
+                *slot = stamp;
+                out_members.push(id);
+                if id < min_id {
+                    min_id = id;
+                }
             }
-            let id = part.parse::<u32>().ok()?;
-            if (id as usize) >= MAX_PROCESSOR_ID || cpus.len() >= MAX_PROCESSOR_ID {
-                return None;
-            }
-            if cpus.last().is_some_and(|&last| last >= id) {
-                strictly_sorted = false;
-            }
-            cpus.push(id);
         }
     }
-    if !strictly_sorted {
-        cpus.sort_unstable();
-        cpus.dedup();
+    (!out_members.is_empty()).then_some(min_id)
+}
+
+/// Single-pass partition verifier for Linux `thread_siblings_list` rows.
+///
+/// Consumes lists strictly in ascending processor order `0..logical_processors`
+/// using `O(P)` memory (three `u32` arrays plus one reusable scratch buffer)
+/// and `O(sum(|list_p|))` time. Each row must include its own processor, name
+/// only processors below `logical_processors`, and agree identically with the
+/// equivalence class established by its minimum processor id.
+#[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
+struct SiblingPartitionBuilder {
+    logical_processors: usize,
+    leader: Vec<u32>,
+    expected_size: Vec<u32>,
+    seen_stamp: Vec<u32>,
+    members: Vec<u32>,
+}
+
+#[cfg(all(feature = "std", any(target_os = "linux", all(test, windows))))]
+impl SiblingPartitionBuilder {
+    const UNSET: u32 = u32::MAX;
+
+    fn new(logical_processors: usize) -> Option<Self> {
+        if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
+            return None;
+        }
+        Some(Self {
+            logical_processors,
+            leader: vec![Self::UNSET; logical_processors],
+            expected_size: vec![0; logical_processors],
+            seen_stamp: vec![0; logical_processors],
+            members: Vec::new(),
+        })
     }
-    Some(cpus)
+
+    fn push_list(&mut self, processor: usize, input: &str) -> Option<()> {
+        let stamp = u32::try_from(processor.checked_add(1)?).ok()?;
+        let min_id = parse_strict_sibling_list_into(
+            input,
+            self.logical_processors,
+            stamp,
+            &mut self.seen_stamp,
+            &mut self.members,
+        )?;
+        // Reflexivity: a processor's sibling list must include itself.
+        if *self.seen_stamp.get(processor)? != stamp {
+            return None;
+        }
+        let proc_u32 = u32::try_from(processor).ok()?;
+        let count = u32::try_from(self.members.len()).ok()?;
+        if min_id == proc_u32 {
+            // Leader of a new core: none of its members may already belong to
+            // an earlier core.
+            if *self.leader.get(processor)? != Self::UNSET {
+                return None;
+            }
+            for &member in &self.members {
+                let slot = self.leader.get_mut(usize::try_from(member).ok()?)?;
+                if *slot != Self::UNSET {
+                    return None;
+                }
+                *slot = proc_u32;
+            }
+            *self.expected_size.get_mut(processor)? = count;
+        } else {
+            // Follower: must already be claimed by `min_id`, have identical
+            // cardinality, and contain only members claimed by `min_id`.
+            // Because `members` is deduplicated, matching cardinality plus
+            // subset inclusion proves exact set equality.
+            if *self.leader.get(processor)? != min_id {
+                return None;
+            }
+            if count != *self.expected_size.get(usize::try_from(min_id).ok()?)? {
+                return None;
+            }
+            for &member in &self.members {
+                if *self.leader.get(usize::try_from(member).ok()?)? != min_id {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn finish(self) -> Option<Box<[CoreId]>> {
+        dense_core_ids(&self.leader)
+    }
 }
 
 /// Assembles per-processor `thread_siblings_list` contents into a core table.
@@ -148,32 +246,14 @@ fn cores_from_sibling_lists(
     lists: &[Option<&str>],
     logical_processors: usize,
 ) -> Option<Box<[CoreId]>> {
-    if logical_processors == 0
-        || logical_processors > MAX_PROCESSOR_ID
-        || lists.len() != logical_processors
-    {
+    if lists.len() != logical_processors {
         return None;
     }
-    let parsed: Vec<Vec<u32>> = lists
-        .iter()
-        .map(|list| list.and_then(parse_strict_sibling_list))
-        .collect::<Option<Vec<_>>>()?;
-    let mut raw = Vec::with_capacity(logical_processors);
-    for (processor, siblings) in parsed.iter().enumerate() {
-        let processor = u32::try_from(processor).ok()?;
-        if siblings.is_empty() || siblings.binary_search(&processor).is_err() {
-            return None;
-        }
-        let lowest = siblings[0];
-        for &sibling in siblings {
-            let sibling_list = parsed.get(usize::try_from(sibling).ok()?)?;
-            if sibling_list != siblings {
-                return None;
-            }
-        }
-        raw.push(lowest);
+    let mut builder = SiblingPartitionBuilder::new(logical_processors)?;
+    for (processor, list) in lists.iter().enumerate() {
+        builder.push_list(processor, (*list)?)?;
     }
-    dense_core_ids(&raw)
+    builder.finish()
 }
 
 /// Compresses per-processor raw core values into dense ids ordered by each
@@ -198,21 +278,21 @@ fn dense_core_ids(raw: &[u32]) -> Option<Box<[CoreId]>> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::MAX_PROCESSOR_ID;
+    use super::SiblingPartitionBuilder;
     use crate::topology::types::CoreId;
     use std::fmt::Write;
     use std::fs::File;
     use std::io::Read;
     use std::path::Path;
 
+    const MAX_SIBLING_LIST_BYTES: usize = 512 * 1024;
+
     pub(super) fn detect_from(cpu_root: &Path, logical_processors: usize) -> Option<Box<[CoreId]>> {
-        if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
-            return None;
-        }
+        let mut builder = SiblingPartitionBuilder::new(logical_processors)?;
+        let read_limit = u64::try_from(MAX_SIBLING_LIST_BYTES).ok()?.checked_add(1)?;
         let mut path_buf = std::path::PathBuf::with_capacity(64);
         let mut rel = String::with_capacity(48);
         let mut contents = String::with_capacity(32);
-        let mut parsed = Vec::with_capacity(logical_processors);
         for processor in 0..logical_processors {
             rel.clear();
             let _ = write!(&mut rel, "cpu{processor}/topology/thread_siblings_list");
@@ -222,26 +302,15 @@ mod linux {
             contents.clear();
             File::open(&path_buf)
                 .ok()?
+                .take(read_limit)
                 .read_to_string(&mut contents)
                 .ok()?;
-            parsed.push(super::parse_strict_sibling_list(&contents)?);
-        }
-        let mut raw = Vec::with_capacity(logical_processors);
-        for (processor, siblings) in parsed.iter().enumerate() {
-            let processor = u32::try_from(processor).ok()?;
-            if siblings.is_empty() || siblings.binary_search(&processor).is_err() {
+            if contents.len() > MAX_SIBLING_LIST_BYTES {
                 return None;
             }
-            let lowest = siblings[0];
-            for &sibling in siblings {
-                let sibling_list = parsed.get(usize::try_from(sibling).ok()?)?;
-                if sibling_list != siblings {
-                    return None;
-                }
-            }
-            raw.push(lowest);
+            builder.push_list(processor, &contents)?;
         }
-        super::dense_core_ids(&raw)
+        builder.finish()
     }
 }
 
@@ -461,6 +530,41 @@ mod tests {
             assert_eq!(cores_from_sibling_lists(&[Some("0,1-0")], 1), None);
             assert_eq!(cores_from_sibling_lists(&[Some("0,4294967296")], 1), None);
             assert_eq!(cores_from_sibling_lists(&[Some("0,")], 1), None);
+        }
+
+        #[test]
+        fn large_4096_processor_lists_verify_without_quadratic_blowup() {
+            const COUNT: usize = 4096;
+            let pairs: Vec<String> = (0..COUNT)
+                .map(|cpu| {
+                    let lo = cpu & !1usize;
+                    format!("{lo}-{}", lo + 1)
+                })
+                .collect();
+            let pair_refs: Vec<Option<&str>> = pairs.iter().map(|s| Some(s.as_str())).collect();
+            let table = cores_from_sibling_lists(&pair_refs, COUNT).expect("2048 two-way cores");
+            assert_eq!(table.len(), COUNT);
+            assert_eq!(table[0].get(), 0);
+            assert_eq!(table[1].get(), 0);
+            assert_eq!(table[COUNT - 1].get(), 2047);
+
+            // Single-core worst case: every processor names the full 0..COUNT range.
+            let all_range = format!("0-{}", COUNT - 1);
+            let all_refs = vec![Some(all_range.as_str()); COUNT];
+            let single = cores_from_sibling_lists(&all_refs, COUNT).expect("one core");
+            assert!(single.iter().all(|id| id.get() == 0));
+        }
+
+        #[test]
+        fn duplicate_token_expansion_beyond_max_processor_id_is_rejected() {
+            let repeated = vec!["0"; crate::topology::MAX_PROCESSOR_ID + 1].join(",");
+            assert_eq!(cores_from_sibling_lists(&[Some(&repeated)], 1), None);
+        }
+
+        #[test]
+        fn out_of_range_id_at_snapshot_boundary_is_rejected() {
+            assert_eq!(cores_from_sibling_lists(&[Some("0"), Some("1,2")], 2), None);
+            assert_eq!(cores_from_sibling_lists(&[Some("0-1")], 1), None);
         }
     }
 }
