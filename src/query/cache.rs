@@ -34,3 +34,12 @@ pub fn refresh_current_numa_node() -> NumaNodeId {
     }
     node
 }
+
+/// Clears the calling thread's cached NUMA node so the next query re-reads it.
+#[inline]
+pub(crate) fn invalidate_current_numa_node() {
+    #[cfg(feature = "std")]
+    {
+        cached_node::clear();
+    }
+}

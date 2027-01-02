@@ -98,6 +98,27 @@ fn a_refused_binding_leaves_the_thread_confinement_unchanged() {
     });
 }
 
+#[cfg(all(any(target_os = "linux", windows), not(miri), feature = "std"))]
+#[test]
+fn bind_invalidates_cached_numa_node() {
+    on_fresh_thread(|| {
+        let sentinel = crate::law::NumaNodeId::new(999);
+        crate::query::cached_node::set(sentinel);
+        assert_eq!(crate::query::cached_node::get(), Some(sentinel));
+
+        let current = current_thread_affinity().expect("a running thread reports its affinity");
+        let _change = bind_current_thread_to(&current).expect("current affinity re-binds");
+        assert_eq!(
+            crate::query::cached_node::get(),
+            None,
+            "binding must clear the cached NUMA node"
+        );
+
+        let refreshed = crate::query::current_numa_node();
+        assert_eq!(crate::query::cached_node::get(), Some(refreshed));
+    });
+}
+
 #[cfg(all(target_os = "linux", not(miri)))]
 fn refused_processor() -> u32 {
     // The last id below the crate bound is far past any online cpu: glibc
