@@ -162,6 +162,7 @@ pub fn current_thread_affinity() -> Result<ThreadAffinity, BindError> {
 pub fn bind_current_thread_to(target: &ThreadAffinity) -> Result<AffinityChange, BindError> {
     let previous = sys::current()?;
     sys::apply(target.mask())?;
+    crate::query::invalidate_current_numa_node();
     match sys::current() {
         Ok(effective) => Ok(AffinityChange::new(
             ThreadAffinity::from_mask(previous),
