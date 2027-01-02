@@ -1,7 +1,8 @@
 use super::fixtures::{
     cache_record, core_record, homogeneous_host_buffer, hybrid_host_buffer, PERFORMANCE_MASK,
 };
-use super::{parse_processor_cores, ProcessorClass, MAX_BUFFER_BYTES, MAX_GROUPS_PER_CORE};
+use super::{parse_processor_cores, ProcessorClass, MAX_GROUPS_PER_CORE};
+use crate::topology::cpu::detect::windows::MAX_BUFFER_BYTES;
 use crate::topology::MAX_PROCESSOR_ID;
 
 fn parsed(bytes: &[u8]) -> Vec<ProcessorClass> {

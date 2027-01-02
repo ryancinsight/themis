@@ -46,6 +46,8 @@ const PROCESSORS_PER_GROUP: u32 = 64;
 const RELATION_GROUP: u32 = 4;
 /// `ERROR_BAD_LENGTH`: the reply is shorter than its own header claims.
 const ERROR_BAD_LENGTH: i32 = 24;
+/// `ERROR_INSUFFICIENT_BUFFER`: the small stack reply buffer cannot hold all active groups.
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 // The `RelationGroup` reply is one record: an 8-byte header (relationship,
 // size), the 24-byte `GROUP_RELATIONSHIP` prefix (`u16` maximum and active
@@ -58,9 +60,11 @@ const ACTIVE_GROUPS_OFFSET: usize = HEADER_BYTES + 2;
 const GROUP_INFOS_OFFSET: usize = HEADER_BYTES + 24;
 const GROUP_INFO_BYTES: usize = 48;
 const ACTIVE_MASK_OFFSET: usize = 40;
+const SMALL_GROUPS: usize = 4;
+const SMALL_REPLY_BYTES: usize = GROUP_INFOS_OFFSET + SMALL_GROUPS * GROUP_INFO_BYTES;
 const MAX_GROUPS: usize = 512;
 const REPLY_BYTES: usize = GROUP_INFOS_OFFSET + MAX_GROUPS * GROUP_INFO_BYTES;
-const _: () = assert!(REPLY_BYTES == 24_608 && size_of::<usize>() == 8);
+const _: () = assert!(SMALL_REPLY_BYTES == 224 && REPLY_BYTES == 24_608 && size_of::<usize>() == 8);
 
 /// The processors one `SetThreadGroupAffinity` call can express: a single
 /// processor group and a native mask within it.
@@ -190,35 +194,18 @@ pub(super) fn current() -> Result<Mask, BindError> {
     }
 }
 
-/// 8-byte aligned reply buffer for `GetLogicalProcessorInformationEx`.
+/// 8-byte aligned reply buffer for the common `<= 4` processor-group case.
 #[repr(C, align(8))]
-struct AlignedReply([u8; REPLY_BYTES]);
+struct SmallAlignedReply([u8; SMALL_REPLY_BYTES]);
 
-/// The `ActiveProcessorMask` of `group`, or `NoActiveProcessor` for a group
-/// the host does not have.
-fn active_mask(group: u16) -> Result<usize, BindError> {
+/// 8-byte aligned reply buffer covering the crate's 512-group bound.
+#[repr(C, align(8))]
+struct LargeAlignedReply([u8; REPLY_BYTES]);
+
+fn parse_active_mask(written: &[u8], group: u16) -> Result<usize, BindError> {
     let truncated = BindError::Os {
         code: ERROR_BAD_LENGTH,
     };
-    let mut reply = core::mem::MaybeUninit::<AlignedReply>::uninit();
-    let mut length = u32::try_from(REPLY_BYTES).map_err(|_| truncated)?;
-    // SAFETY: `reply` is a live, 8-byte aligned buffer of exactly `length`
-    // bytes, `length` is a valid in/out pointer, and on success Win32
-    // initializes the first `length` bytes (failing with
-    // `ERROR_INSUFFICIENT_BUFFER` otherwise).
-    let succeeded = unsafe {
-        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.as_mut_ptr().cast(), &mut length)
-    };
-    if succeeded == 0 {
-        return Err(win32_error());
-    }
-    let len = usize::try_from(length).ok().ok_or(truncated)?;
-    if len > REPLY_BYTES {
-        return Err(truncated);
-    }
-    // SAFETY: `succeeded != 0` guarantees Win32 initialized the first `len`
-    // bytes of `reply`, and we just checked `len <= REPLY_BYTES`.
-    let written = unsafe { core::slice::from_raw_parts(reply.as_ptr().cast::<u8>(), len) };
     let relationship = written
         .get(..4)
         .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
@@ -251,6 +238,70 @@ fn active_mask(group: u16) -> Result<usize, BindError> {
         .and_then(|bytes| <[u8; size_of::<usize>()]>::try_from(bytes).ok())
         .map(usize::from_ne_bytes)
         .ok_or(truncated)
+}
+
+/// Cold fallback for hosts with more than [`SMALL_GROUPS`] active processor groups.
+#[inline(never)]
+fn active_mask_large(group: u16) -> Result<usize, BindError> {
+    let truncated = BindError::Os {
+        code: ERROR_BAD_LENGTH,
+    };
+    let mut reply = core::mem::MaybeUninit::<LargeAlignedReply>::uninit();
+    let mut length = u32::try_from(REPLY_BYTES).map_err(|_| truncated)?;
+    // SAFETY: `reply` is a live, 8-byte aligned buffer of exactly `length`
+    // bytes, `length` is a valid in/out pointer, and on success Win32
+    // initializes the first `length` bytes (failing with
+    // `ERROR_INSUFFICIENT_BUFFER` otherwise).
+    let succeeded = unsafe {
+        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.as_mut_ptr().cast(), &mut length)
+    };
+    if succeeded == 0 {
+        return Err(win32_error());
+    }
+    let len = usize::try_from(length).ok().ok_or(truncated)?;
+    if len > REPLY_BYTES {
+        return Err(truncated);
+    }
+    // SAFETY: `succeeded != 0` guarantees Win32 initialized the first `len`
+    // bytes of `reply`, and we just checked `len <= REPLY_BYTES`.
+    let written = unsafe { core::slice::from_raw_parts(reply.as_ptr().cast::<u8>(), len) };
+    parse_active_mask(written, group)
+}
+
+/// The `ActiveProcessorMask` of `group`, or `NoActiveProcessor` for a group
+/// the host does not have.
+fn active_mask(group: u16) -> Result<usize, BindError> {
+    let truncated = BindError::Os {
+        code: ERROR_BAD_LENGTH,
+    };
+    let mut reply = core::mem::MaybeUninit::<SmallAlignedReply>::uninit();
+    let mut length = u32::try_from(SMALL_REPLY_BYTES).map_err(|_| truncated)?;
+    // SAFETY: `reply` is a live, 8-byte aligned buffer of exactly `length`
+    // bytes, `length` is a valid in/out pointer, and on success Win32
+    // initializes the first `length` bytes (failing with
+    // `ERROR_INSUFFICIENT_BUFFER` when more than 4 groups are active).
+    let succeeded = unsafe {
+        GetLogicalProcessorInformationEx(RELATION_GROUP, reply.as_mut_ptr().cast(), &mut length)
+    };
+    if succeeded == 0 {
+        // SAFETY: `GetLastError` has no preconditions and reads the calling
+        // thread's error slot immediately after the failed Win32 call.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_INSUFFICIENT_BUFFER {
+            return active_mask_large(group);
+        }
+        return Err(BindError::Os {
+            code: i32::from_ne_bytes(code.to_ne_bytes()),
+        });
+    }
+    let len = usize::try_from(length).ok().ok_or(truncated)?;
+    if len > SMALL_REPLY_BYTES {
+        return Err(truncated);
+    }
+    // SAFETY: `succeeded != 0` guarantees Win32 initialized the first `len`
+    // bytes of `reply`, and we just checked `len <= SMALL_REPLY_BYTES`.
+    let written = unsafe { core::slice::from_raw_parts(reply.as_ptr().cast::<u8>(), len) };
+    parse_active_mask(written, group)
 }
 
 /// Confines the calling thread to the active processors of `mask`; on `Err`

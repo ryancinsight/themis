@@ -178,9 +178,11 @@ pub fn bind_current_thread_to(target: &ThreadAffinity) -> Result<AffinityChange,
 ///
 /// `processor` uses the flattened numbering of [`crate::CpuTopology`]: on
 /// Windows `group * 64 + bit`, on Linux the kernel's cpu number. The binding
-/// lasts for the thread's life unless a later call replaces it. It is
-/// [`ThreadAffinity::from_processors`] over one id followed by
-/// [`bind_current_thread_to`], keeping their error contract.
+/// lasts for the thread's life unless a later call replaces it. It constructs
+/// the single-processor [`ThreadAffinity`] and applies it directly, skipping
+/// the readback masks that [`bind_current_thread_to`] returns in
+/// [`AffinityChange`], while keeping the same error contract and NUMA-cache
+/// invalidation.
 ///
 /// # Errors
 ///
@@ -219,7 +221,10 @@ pub fn bind_current_thread_to(target: &ThreadAffinity) -> Result<AffinityChange,
 /// # Ok::<(), themis::BindError>(())
 /// ```
 pub fn bind_current_thread(processor: u32) -> Result<(), BindError> {
-    bind_current_thread_to(&ThreadAffinity::from_processors([processor])?).map(|_change| ())
+    let target = ThreadAffinity::from_processors([processor])?;
+    sys::apply(target.mask())?;
+    crate::query::invalidate_current_numa_node();
+    Ok(())
 }
 
 #[cfg(test)]

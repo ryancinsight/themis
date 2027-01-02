@@ -3,8 +3,7 @@
 #[cfg(windows)]
 use super::super::{
     build_default_distance_row, build_processor_to_node, detect_cache_levels,
-    detect_core_ids_from_entries, detect_efficiency_classes_from_entries, logical_processor_count,
-    CpuTopology,
+    logical_processor_count, CpuTopology,
 };
 #[cfg(windows)]
 use crate::law::{MemoryTier, NumaNodeId, TopologyEpoch};
@@ -21,9 +20,11 @@ const RELATION_NUMA_NODE_EX: u32 = 6;
 #[cfg(any(test, windows))]
 pub(in crate::topology::cpu) const MAX_BUFFER_BYTES: usize = MAX_PROCESSOR_ID * 256;
 #[cfg(any(test, windows))]
-pub(in crate::topology::cpu) const MAX_GROUPS: usize = MAX_PROCESSOR_ID / 64;
+pub(in crate::topology::cpu) const PROCESSORS_PER_GROUP: usize = 64;
 #[cfg(any(test, windows))]
-const HEADER_BYTES: usize = 8;
+pub(in crate::topology::cpu) const MAX_GROUPS: usize = MAX_PROCESSOR_ID / PROCESSORS_PER_GROUP;
+#[cfg(any(test, windows))]
+pub(in crate::topology::cpu) const RECORD_HEADER_BYTES: usize = 8;
 #[cfg(any(test, windows))]
 const NODE_NUMBER_OFFSET: usize = 8;
 #[cfg(any(test, windows))]
@@ -31,11 +32,88 @@ const GROUP_COUNT_OFFSET: usize = 30;
 #[cfg(any(test, windows))]
 const GROUP_MASK_OFFSET: usize = 32;
 #[cfg(any(test, windows))]
-const GROUP_AFFINITY_BYTES: usize = 16;
+pub(in crate::topology::cpu) const GROUP_AFFINITY_BYTES: usize = 16;
 
 #[cfg(any(test, windows))]
-fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+pub(in crate::topology::cpu) fn field<const N: usize>(
+    bytes: &[u8],
+    offset: usize,
+) -> Option<[u8; N]> {
     bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
+}
+
+/// Walks `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` records in `bytes`,
+/// enforcing the crate's buffer and record-size bounds uniformly and invoking
+/// `on_record` for each record matching `expected_relationship`.
+#[cfg(any(test, windows))]
+pub(in crate::topology::cpu) fn visit_slpi_ex_records<F>(
+    bytes: &[u8],
+    expected_relationship: u32,
+    mut on_record: F,
+) -> Option<()>
+where
+    F: FnMut(&[u8]) -> Option<()>,
+{
+    if bytes.is_empty() || bytes.len() > MAX_BUFFER_BYTES {
+        return None;
+    }
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
+        let record_size =
+            usize::try_from(u32::from_ne_bytes(field::<4>(bytes, offset + 4)?)).ok()?;
+        if !(RECORD_HEADER_BYTES..=MAX_BUFFER_BYTES).contains(&record_size)
+            || record_size > bytes.len().saturating_sub(offset)
+        {
+            return None;
+        }
+        let end = offset.checked_add(record_size)?;
+        if relationship == expected_relationship {
+            on_record(bytes.get(offset..end)?)?;
+        }
+        offset = end;
+    }
+    Some(())
+}
+
+/// Walks `group_count` consecutive 64-bit `GROUP_AFFINITY` entries starting at
+/// `group_mask_offset`, rejecting out-of-range group counts, truncated arrays,
+/// or flattened processor IDs at or beyond [`MAX_PROCESSOR_ID`].
+#[cfg(any(test, windows))]
+pub(in crate::topology::cpu) fn visit_group_affinity_processors<F>(
+    record: &[u8],
+    group_mask_offset: usize,
+    group_count: usize,
+    max_groups: usize,
+    mut on_processor: F,
+) -> Option<()>
+where
+    F: FnMut(u32) -> Option<()>,
+{
+    if group_count == 0 || group_count > max_groups {
+        return None;
+    }
+    let group_bytes = group_count.checked_mul(GROUP_AFFINITY_BYTES)?;
+    let group_end = group_mask_offset.checked_add(group_bytes)?;
+    if group_end > record.len() {
+        return None;
+    }
+    for group_index in 0..group_count {
+        let group_offset = group_mask_offset + group_index * GROUP_AFFINITY_BYTES;
+        let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
+        let group = usize::from(u16::from_ne_bytes(field::<2>(record, group_offset + 8)?));
+        let group_base = group.checked_mul(PROCESSORS_PER_GROUP)?;
+        while mask != 0 {
+            let bit = usize::try_from(mask.trailing_zeros()).ok()?;
+            mask &= mask - 1;
+            let processor = group_base.checked_add(bit)?;
+            if processor >= MAX_PROCESSOR_ID {
+                return None;
+            }
+            on_processor(u32::try_from(processor).ok()?)?;
+        }
+    }
+    Some(())
 }
 
 /// Parses `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` records returned by
@@ -53,22 +131,7 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
 #[cfg(any(test, windows))]
 pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
     let mut nodes: Vec<(u32, Vec<u32>)> = Vec::new();
-    let mut offset = 0usize;
-
-    while offset < bytes.len() {
-        let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
-        let size = usize::try_from(u32::from_ne_bytes(field::<4>(bytes, offset + 4)?)).ok()?;
-        if size < HEADER_BYTES {
-            return None;
-        }
-        let end = offset.checked_add(size)?;
-        let record = bytes.get(offset..end)?;
-        offset = end;
-
-        if relationship != RELATION_NUMA_NODE {
-            continue;
-        }
-
+    visit_slpi_ex_records(bytes, RELATION_NUMA_NODE, |record| {
         let node_id = u32::from_ne_bytes(field::<4>(record, NODE_NUMBER_OFFSET)?);
         if (node_id as usize) >= MAX_NUMA_NODE_IDS {
             return None;
@@ -80,42 +143,27 @@ pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
         } else {
             raw_group_count
         };
-        if group_count > MAX_GROUPS {
-            return None;
-        }
-
-        let group_bytes = group_count.checked_mul(GROUP_AFFINITY_BYTES)?;
-        let group_end = GROUP_MASK_OFFSET.checked_add(group_bytes)?;
-        if group_end > record.len() {
-            return None;
-        }
-
         let mut processors = Vec::new();
-        for group_index in 0..group_count {
-            let group_offset = GROUP_MASK_OFFSET + group_index * GROUP_AFFINITY_BYTES;
-            let mut mask = u64::from_ne_bytes(field::<8>(record, group_offset)?);
-            let group = u16::from_ne_bytes(field::<2>(record, group_offset + 8)?);
-            let group_base = u32::from(group).checked_mul(64)?;
-            processors.reserve(mask.count_ones() as usize);
-            while mask != 0 {
-                let bit = mask.trailing_zeros();
-                mask &= mask - 1;
-                let processor = group_base.checked_add(bit)?;
-                if (processor as usize) >= MAX_PROCESSOR_ID {
-                    return None;
-                }
+        visit_group_affinity_processors(
+            record,
+            GROUP_MASK_OFFSET,
+            group_count,
+            MAX_GROUPS,
+            |processor| {
                 processors.push(processor);
-            }
-        }
+                Some(())
+            },
+        )?;
         if processors.is_empty() {
-            continue;
+            return Some(());
         }
         if group_count > 1 {
             processors.sort_unstable();
             processors.dedup();
         }
         nodes.push((node_id, processors));
-    }
+        Some(())
+    })?;
 
     if nodes.is_empty() {
         return None;
@@ -128,19 +176,10 @@ pub(super) fn parse_numa_nodes(bytes: &[u8]) -> Option<Vec<(u32, Box<[u32]>)>> {
         }
     }
 
-    let mut claimed = [0u64; MAX_PROCESSOR_ID / 64];
+    let mut claimed = super::ProcessorClaimSet::new();
     let mut resolved = Vec::with_capacity(nodes.len());
     for (node_id, mut processors) in nodes {
-        processors.retain(|&processor| {
-            let idx = processor as usize;
-            let word = &mut claimed[idx / 64];
-            let bit = 1u64 << (idx % 64);
-            if *word & bit != 0 {
-                return false;
-            }
-            *word |= bit;
-            true
-        });
+        claimed.retain_unclaimed(&mut processors);
         if !processors.is_empty() {
             resolved.push((node_id, processors.into_boxed_slice()));
         }
@@ -223,12 +262,12 @@ pub(in crate::topology::cpu) fn query_logical_processor_info(
 #[cfg(windows)]
 fn build_extras(logical_processors: usize) -> Option<Box<super::super::topology::CpuExtras>> {
     let cache_levels = detect_cache_levels(logical_processors);
-    let (efficiency_classes, core_ids) = super::super::efficiency::windows::core_records()
-        .and_then(|buf| super::super::efficiency::records::parse_processor_cores(buf.as_bytes()))
-        .map_or((None, None), |entries| {
+    let (efficiency_classes, core_ids) =
+        super::super::efficiency::windows::core_records().map_or((None, None), |buf| {
+            let bytes = buf.as_bytes();
             (
-                detect_efficiency_classes_from_entries(&entries, logical_processors),
-                detect_core_ids_from_entries(&entries, logical_processors),
+                super::super::efficiency::classes_from_processor_records(bytes, logical_processors),
+                super::super::smt::cores_from_processor_records(bytes, logical_processors),
             )
         });
     super::super::topology::CpuExtras::from_parts(cache_levels, efficiency_classes, core_ids)
@@ -283,14 +322,8 @@ pub(super) fn detect() -> Option<CpuTopology> {
     }
 
     let logical_processors = logical_processors.clamp(1, MAX_PROCESSOR_ID);
-    let is_uniform_node_zero = numa_nodes.len() == 1
-        && numa_nodes[0].id == NumaNodeId::ZERO
-        && numa_nodes[0].processors.len() == logical_processors
-        && numa_nodes[0]
-            .processors
-            .iter()
-            .enumerate()
-            .all(|(i, &p)| p as usize == i);
+    let is_uniform_node_zero =
+        super::super::topology::is_uniform_node_zero(&numa_nodes, logical_processors);
     let processor_to_node = (!is_uniform_node_zero)
         .then(|| build_processor_to_node(logical_processors, &processor_node_pairs));
     Some(CpuTopology::from_tables(
@@ -374,5 +407,18 @@ mod tests {
         let nodes = parse_numa_nodes(&buf).expect("overlap pruned");
         assert_eq!(&*nodes[0].1, &[0, 1, 2]);
         assert_eq!(&*nodes[1].1, &[3]);
+    }
+
+    #[test]
+    fn oversized_record_size_is_rejected() {
+        use super::MAX_BUFFER_BYTES;
+
+        let mut buf = numa_record(0, 1, &[(0, 0b1)]);
+        let oversized = u32::try_from(MAX_BUFFER_BYTES + 8).expect("fits u32");
+        buf[4..8].copy_from_slice(&oversized.to_ne_bytes());
+        assert!(parse_numa_nodes(&buf).is_none());
+
+        let too_large_buf = vec![0u8; MAX_BUFFER_BYTES + 1];
+        assert!(parse_numa_nodes(&too_large_buf).is_none());
     }
 }

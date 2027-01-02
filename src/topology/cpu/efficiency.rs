@@ -41,14 +41,6 @@ pub(crate) fn detect_efficiency_classes_from(
     linux::detect_from(cpu_root, logical_processors)
 }
 
-#[cfg(windows)]
-pub(in crate::topology::cpu) fn detect_efficiency_classes_from_entries(
-    entries: &[records::ProcessorClass],
-    logical_processors: usize,
-) -> Option<Box<[EfficiencyClass]>> {
-    classes_from_processor_entries(entries, logical_processors)
-}
-
 /// Ranks raw per-processor capability values into a class table.
 ///
 /// `raw` must already cover exactly `0..logical_processors`; the length check
@@ -67,10 +59,20 @@ fn classes_from_capacities(
     rank::dense_ranks(raw)
 }
 
-/// Assembles parsed Windows `RelationProcessorCore` entries into a class table.
+/// Assembles Windows `RelationProcessorCore` records into a class table without
+/// allocating an intermediate `Vec<ProcessorClass>`.
+///
+/// Separated from the call that produces `bytes` so the whole path from
+/// platform buffer to class table is testable on any target.
+///
+/// Returns `None` when the walk fails, when two records disagree about one
+/// processor's class, or when the records do not cover exactly
+/// `0..logical_processors` (for example, if a host reports an incomplete core
+/// table or a different processor numbering than the NUMA backend). Absence
+/// there is the wrong answer withheld.
 #[cfg(any(test, windows))]
-fn classes_from_processor_entries(
-    entries: &[records::ProcessorClass],
+pub(in crate::topology::cpu) fn classes_from_processor_records(
+    bytes: &[u8],
     logical_processors: usize,
 ) -> Option<Box<[EfficiencyClass]>> {
     if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
@@ -79,7 +81,7 @@ fn classes_from_processor_entries(
     let mut raw = vec![0u8; logical_processors];
     let mut seen = vec![false; logical_processors];
     let mut filled = 0usize;
-    for &entry in entries {
+    records::visit_processor_cores(bytes, |entry| {
         let idx = usize::try_from(entry.processor).ok()?;
         let slot_seen = seen.get_mut(idx)?;
         if *slot_seen {
@@ -91,33 +93,12 @@ fn classes_from_processor_entries(
             raw[idx] = entry.raw_class;
             filled += 1;
         }
-    }
+        Some(())
+    })?;
     if filled != logical_processors {
         return None;
     }
     rank::dense_ranks_u8(&raw)
-}
-
-/// Assembles Windows `RelationProcessorCore` records into a class table.
-///
-/// Separated from the call that produces `bytes` so the whole path from
-/// platform buffer to class table is testable on any target.
-///
-/// Returns `None` when the walk fails, when two records disagree about one
-/// processor's class, or when the records do not cover exactly
-/// `0..logical_processors` (for example, if a host reports an incomplete core
-/// table or a different processor numbering than the NUMA backend). Absence
-/// there is the wrong answer withheld.
-#[cfg(test)]
-fn classes_from_processor_records(
-    bytes: &[u8],
-    logical_processors: usize,
-) -> Option<Box<[EfficiencyClass]>> {
-    if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
-        return None;
-    }
-    let entries = records::parse_processor_cores(bytes)?;
-    classes_from_processor_entries(&entries, logical_processors)
 }
 
 #[cfg(test)]

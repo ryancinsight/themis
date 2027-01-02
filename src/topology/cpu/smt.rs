@@ -27,18 +27,17 @@ pub(crate) fn detect_core_ids_from(
     linux::detect_from(cpu_root, logical_processors)
 }
 
-#[cfg(windows)]
-pub(in crate::topology::cpu) fn detect_core_ids_from_entries(
-    entries: &[super::efficiency::records::ProcessorClass],
-    logical_processors: usize,
-) -> Option<Box<[CoreId]>> {
-    cores_from_processor_entries(entries, logical_processors)
-}
-
-/// Assembles parsed Windows `RelationProcessorCore` entries into a core table.
+/// Assembles Windows `RelationProcessorCore` records into a core table without
+/// allocating an intermediate `Vec<ProcessorClass>`.
+///
+/// Every processor named by one record shares that record's core. Returns
+/// `None` when the walk fails, when a processor appears in two records, or when
+/// the records do not cover exactly `0..logical_processors`: the same coverage
+/// rule the efficiency axis applies, for the same reason. A partial table would
+/// fabricate "distinct cores" over the processors it missed.
 #[cfg(any(test, windows))]
-fn cores_from_processor_entries(
-    entries: &[super::efficiency::records::ProcessorClass],
+pub(in crate::topology::cpu) fn cores_from_processor_records(
+    bytes: &[u8],
     logical_processors: usize,
 ) -> Option<Box<[CoreId]>> {
     const UNSET: u32 = u32::MAX;
@@ -47,7 +46,7 @@ fn cores_from_processor_entries(
     }
     let mut raw = vec![UNSET; logical_processors];
     let mut filled = 0usize;
-    for &entry in entries {
+    super::efficiency::records::visit_processor_cores(bytes, |entry| {
         let slot = raw.get_mut(usize::try_from(entry.processor).ok()?)?;
         if *slot == UNSET {
             *slot = entry.core;
@@ -55,27 +54,12 @@ fn cores_from_processor_entries(
         } else if *slot != entry.core {
             return None;
         }
-    }
+        Some(())
+    })?;
     if filled != logical_processors {
         return None;
     }
     dense_core_ids(&raw)
-}
-
-/// Assembles Windows `RelationProcessorCore` records into a core table.
-///
-/// Every processor named by one record shares that record's core. Returns
-/// `None` when the walk fails, when a processor appears in two records, or when
-/// the records do not cover exactly `0..logical_processors`: the same coverage
-/// rule the efficiency axis applies, for the same reason. A partial table would
-/// fabricate "distinct cores" over the processors it missed.
-#[cfg(test)]
-fn cores_from_processor_records(bytes: &[u8], logical_processors: usize) -> Option<Box<[CoreId]>> {
-    if logical_processors == 0 || logical_processors > MAX_PROCESSOR_ID {
-        return None;
-    }
-    let entries = super::efficiency::records::parse_processor_cores(bytes)?;
-    cores_from_processor_entries(&entries, logical_processors)
 }
 
 /// Strictly parses a decimal processor id token containing only ASCII digits.

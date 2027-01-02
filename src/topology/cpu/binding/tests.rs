@@ -119,6 +119,28 @@ fn bind_invalidates_cached_numa_node() {
     });
 }
 
+#[cfg(all(any(target_os = "linux", windows), not(miri), feature = "std"))]
+#[test]
+fn bind_single_processor_invalidates_cached_numa_node() {
+    on_fresh_thread(|| {
+        let initial = allowed();
+        let first = *initial
+            .first()
+            .expect("a running thread is allowed somewhere");
+        let sentinel = crate::law::NumaNodeId::new(999);
+        crate::query::cached_node::set(sentinel);
+        assert_eq!(crate::query::cached_node::get(), Some(sentinel));
+
+        assert_eq!(bind_current_thread(first), Ok(()));
+        assert_eq!(
+            crate::query::cached_node::get(),
+            None,
+            "single-processor binding must clear the cached NUMA node"
+        );
+        assert_eq!(allowed(), vec![first]);
+    });
+}
+
 #[cfg(all(target_os = "linux", not(miri)))]
 fn refused_processor() -> u32 {
     // The last id below the crate bound is far past any online cpu: glibc
