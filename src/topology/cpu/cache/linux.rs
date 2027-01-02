@@ -1,5 +1,6 @@
 //! Linux sysfs cache-index discovery.
 
+use super::CacheLevelCollector;
 use crate::topology::cpu::cpulist::parse_cpu_set;
 use crate::topology::types::CacheLevel;
 use std::fs::{self, File};
@@ -8,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 const MAX_CPU_ENTRIES: usize = 32_768;
 const MAX_CACHE_INDICES: usize = 64;
-const MAX_CACHE_LEVELS: usize = MAX_CPU_ENTRIES * 3;
 
 fn read_sysfs_into(path: &mut PathBuf, file_name: &str, buf: &mut String) -> bool {
     path.push(file_name);
@@ -52,11 +52,10 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
         .collect::<Vec<_>>();
     cpu_paths.sort_unstable_by_key(|(processor, _)| *processor);
 
-    let mut levels = Vec::with_capacity(8);
     let max_cpu = cpu_paths
         .last()
         .map_or(0, |(processor, _)| processor.saturating_add(1));
-    let mut seen_levels = vec![0u8; max_cpu];
+    let mut collector = CacheLevelCollector::with_processor_capacity(max_cpu);
     let mut scratch = String::with_capacity(64);
     for (processor, cpu_path) in cpu_paths {
         let cache_path = cpu_path.join("cache");
@@ -77,11 +76,7 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             let Some(level) = read_level(&mut index_path, &mut scratch) else {
                 continue;
             };
-            let level_bit = 1u8 << level;
-            if seen_levels
-                .get(processor)
-                .is_some_and(|bits| bits & level_bit != 0)
-            {
+            if collector.processor_has_level(processor, level) {
                 continue;
             }
             let Some(size_bytes) = read_cache_size(&mut index_path, &mut scratch) else {
@@ -96,49 +91,26 @@ pub(super) fn detect(cpu_root: &Path) -> Option<Box<[CacheLevel]>> {
             };
             let line_bytes =
                 read_positive_usize(&mut index_path, "coherency_line_size", &mut scratch);
-            let mut had_overlap = false;
-            for &member in &shared_processors {
-                if let Some(bits) = seen_levels.get(member as usize) {
-                    if bits & level_bit != 0 {
-                        had_overlap = true;
-                        break;
-                    }
-                }
-            }
             let candidate = CacheLevel {
                 level,
                 size_bytes,
                 line_bytes,
                 shared_processors,
             };
-            let is_duplicate = had_overlap
-                && levels
-                    .iter()
-                    .any(|existing: &CacheLevel| existing == &candidate);
-            if !is_duplicate {
-                if levels.len() >= MAX_CACHE_LEVELS {
-                    return None;
-                }
-                for &member in &candidate.shared_processors {
-                    let member_idx = member as usize;
-                    if member_idx >= seen_levels.len() {
-                        seen_levels.resize(member_idx + 1, 0);
-                    }
-                    seen_levels[member_idx] |= level_bit;
-                }
-                levels.push(candidate);
+            if !collector.push(candidate) {
+                return None;
             }
         }
     }
 
-    (!levels.is_empty()).then(|| levels.into_boxed_slice())
+    collector.finish()
 }
 
 fn read_level(index_path: &mut PathBuf, scratch: &mut String) -> Option<u32> {
     if !read_sysfs_into(index_path, "level", scratch) {
         return None;
     }
-    let level = scratch.trim().parse::<u32>().ok()?;
+    let level = u32::try_from(parse_canonical_usize(scratch.trim())?).ok()?;
     (1..=3).contains(&level).then_some(level)
 }
 
@@ -182,7 +154,7 @@ fn read_positive_usize(
     if !read_sysfs_into(index_path, file_name, scratch) {
         return None;
     }
-    let value = scratch.trim().parse::<usize>().ok()?;
+    let value = parse_canonical_usize(scratch.trim())?;
     (value > 0).then_some(value)
 }
 
