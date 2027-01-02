@@ -3,7 +3,7 @@
 use crate::topology::types::CacheLevel;
 use crate::topology::MAX_PROCESSOR_ID;
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const RELATION_CACHE: u32 = 2;
 const RECORD_HEADER_BYTES: usize = 8;
 /// `PROCESSOR_CACHE_TYPE` offset within a `SYSTEM_LOGICAL_PROCESSOR_
@@ -19,7 +19,7 @@ const CACHE_DATA: u32 = 2;
 const CACHE_PREFIX_BYTES: usize = 32;
 const GROUP_AFFINITY_BYTES: usize = 16;
 const GROUP_MASK_OFFSET: usize = RECORD_HEADER_BYTES + CACHE_PREFIX_BYTES;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use crate::topology::cpu::detect::windows::MAX_BUFFER_BYTES;
 use crate::topology::cpu::detect::windows::MAX_GROUPS;
 
@@ -29,11 +29,10 @@ pub(super) fn detect() -> Option<Box<[CacheLevel]>> {
     parse_records(buf.as_bytes())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn parse_records(bytes: &[u8]) -> Option<Box<[CacheLevel]>> {
     let mut offset = 0usize;
-    let mut levels = Vec::with_capacity(8);
-    let mut seen_levels: Vec<u8> = Vec::new();
+    let mut collector = super::CacheLevelCollector::new();
     while offset < bytes.len() {
         let relationship = u32::from_ne_bytes(field::<4>(bytes, offset)?);
         let record_size =
@@ -46,36 +45,14 @@ fn parse_records(bytes: &[u8]) -> Option<Box<[CacheLevel]>> {
         if relationship == RELATION_CACHE {
             let record = bytes.get(offset..offset + record_size)?;
             if let Some(level) = parse_cache_record(record) {
-                let level_bit = 1u8 << level.level;
-                let mut had_overlap = false;
-                for &member in &level.shared_processors {
-                    if seen_levels
-                        .get(member as usize)
-                        .is_some_and(|bits| bits & level_bit != 0)
-                    {
-                        had_overlap = true;
-                        break;
-                    }
-                }
-                let is_duplicate = had_overlap
-                    && levels
-                        .iter()
-                        .any(|existing: &CacheLevel| existing == &level);
-                if !is_duplicate {
-                    for &member in &level.shared_processors {
-                        let member_idx = member as usize;
-                        if member_idx >= seen_levels.len() {
-                            seen_levels.resize(member_idx + 1, 0);
-                        }
-                        seen_levels[member_idx] |= level_bit;
-                    }
-                    levels.push(level);
+                if !collector.push(level) {
+                    return None;
                 }
             }
         }
         offset = offset.checked_add(record_size)?;
     }
-    (!levels.is_empty()).then(|| levels.into_boxed_slice())
+    collector.finish()
 }
 
 fn parse_cache_record(record: &[u8]) -> Option<CacheLevel> {
@@ -293,5 +270,63 @@ mod tests {
             .copy_from_slice(&last_group.to_ne_bytes());
         let level = parse_cache_record(&record).expect("highest valid group succeeds");
         assert_eq!(&*level.shared_processors, &[u32::from(last_group) * 64]);
+    }
+
+    #[test]
+    fn parse_records_deduplicates_overlapping_records_linearly() {
+        use std::time::Instant;
+
+        let count = 4_096u32;
+        let record_size = GROUP_MASK_OFFSET + GROUP_AFFINITY_BYTES;
+        let mut stream = Vec::with_capacity(count as usize * 2 * record_size);
+        for k in 0..count {
+            let mut rec = cache_record(3, 8 * 1024 * 1024 + k, 64, super::CACHE_UNIFIED);
+            // Share processor 0 across every record while varying the group/bit.
+            rec[GROUP_MASK_OFFSET..GROUP_MASK_OFFSET + 8]
+                .copy_from_slice(&(1u64 | (1u64 << ((k % 63) + 1))).to_ne_bytes());
+            stream.extend_from_slice(&rec);
+            stream.extend_from_slice(&rec);
+        }
+
+        let start = Instant::now();
+        let levels = super::parse_records(&stream).expect("valid overlapping stream");
+        let elapsed = start.elapsed();
+        assert_eq!(levels.len(), count as usize);
+        assert!(
+            elapsed.as_millis() < 250,
+            "4096 overlapping Windows records + duplicates took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn parse_records_rejects_streams_exceeding_total_shared_processor_cap() {
+        use crate::topology::cpu::cache::MAX_TOTAL_SHARED_PROCESSOR_ENTRIES;
+
+        let group_count = 16usize; // 1024 processors per record
+        let record_size = GROUP_MASK_OFFSET + group_count * GROUP_AFFINITY_BYTES;
+        let max_records = MAX_TOTAL_SHARED_PROCESSOR_ENTRIES / (group_count * 64);
+        let mut stream = Vec::with_capacity((max_records + 1) * record_size);
+        for i in 0..=max_records {
+            let mut rec = vec![0u8; record_size];
+            rec[0..4].copy_from_slice(&2u32.to_ne_bytes());
+            let size_field = u32::try_from(record_size).expect("record size fits in u32");
+            rec[4..8].copy_from_slice(&size_field.to_ne_bytes());
+            rec[8] = 3;
+            rec[10..12].copy_from_slice(&64u16.to_ne_bytes());
+            let cache_size = u32::try_from(1024 + i).expect("cache size fits in u32");
+            rec[12..16].copy_from_slice(&cache_size.to_ne_bytes());
+            rec[CACHE_TYPE_OFFSET..CACHE_TYPE_OFFSET + 4]
+                .copy_from_slice(&super::CACHE_UNIFIED.to_ne_bytes());
+            let groups_field = u16::try_from(group_count).expect("group count fits in u16");
+            rec[38..40].copy_from_slice(&groups_field.to_ne_bytes());
+            for g in 0..group_count {
+                let offset = GROUP_MASK_OFFSET + g * GROUP_AFFINITY_BYTES;
+                rec[offset..offset + 8].copy_from_slice(&u64::MAX.to_ne_bytes());
+                let group_id = u16::try_from(g).expect("group id fits in u16");
+                rec[offset + 8..offset + 10].copy_from_slice(&group_id.to_ne_bytes());
+            }
+            stream.extend_from_slice(&rec);
+        }
+        assert!(super::parse_records(&stream).is_none());
     }
 }
