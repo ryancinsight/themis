@@ -18,10 +18,10 @@ use std::ffi::c_void;
 const RELATION_NUMA_NODE: u32 = 1;
 #[cfg(windows)]
 const RELATION_NUMA_NODE_EX: u32 = 6;
-#[cfg(windows)]
-const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 #[cfg(any(test, windows))]
-const MAX_GROUPS: usize = 512;
+pub(in crate::topology::cpu) const MAX_BUFFER_BYTES: usize = MAX_PROCESSOR_ID * 256;
+#[cfg(any(test, windows))]
+pub(in crate::topology::cpu) const MAX_GROUPS: usize = MAX_PROCESSOR_ID / 64;
 #[cfg(any(test, windows))]
 const HEADER_BYTES: usize = 8;
 #[cfg(any(test, windows))]
@@ -174,6 +174,7 @@ pub(in crate::topology::cpu) fn query_logical_processor_info(
     // SAFETY: Matches the Win32 signature for `GetLogicalProcessorInformationEx`
     // in `winnt.h`: `LOGICAL_PROCESSOR_RELATIONSHIP` (`u32`), output buffer
     // pointer, in/out `PDWORD`, `BOOL` return value.
+    #[link(name = "kernel32")]
     extern "system" {
         fn GetLogicalProcessorInformationEx(
             relationship_type: u32,

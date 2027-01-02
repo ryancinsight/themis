@@ -199,6 +199,7 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
     // `PROCESSOR_NUMBER`, `PROCESSOR_NUMBER` in-pointer with a `USHORT`
     // out-pointer, `BOOL` result. `ProcessorNumber` above is `#[repr(C)]`
     // with the same field order and widths.
+    #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcessorNumberEx(proc_number: *mut ProcessorNumber);
         fn GetNumaProcessorNodeEx(processor: *const ProcessorNumber, node_number: *mut u16) -> i32;

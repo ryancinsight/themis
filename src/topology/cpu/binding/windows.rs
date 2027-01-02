@@ -24,6 +24,7 @@ struct GroupAffinity {
 // buffer and an in/out `u32` length and returns a `BOOL`; `GetLastError`
 // returns a `DWORD`. `GroupAffinity` above is `#[repr(C)]` with the same field
 // order and widths as the native structure.
+#[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThread() -> *mut c_void;
     fn SetThreadGroupAffinity(
