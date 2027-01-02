@@ -103,25 +103,28 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
 
     #[cfg(all(target_env = "gnu", not(target_feature = "crt-static")))]
     let status = {
-        use core::sync::atomic::{AtomicUsize, Ordering};
+        use core::sync::atomic::{AtomicPtr, Ordering};
         type GetcpuFn =
             unsafe extern "C" fn(*mut u32, *mut u32, *mut core::ffi::c_void) -> core::ffi::c_int;
-        const UNAVAILABLE: usize = 1;
-        static GETCPU_FN: AtomicUsize = AtomicUsize::new(0);
+        static UNAVAILABLE: u8 = 0;
+        static GETCPU_FN: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
 
-        let mut addr = GETCPU_FN.load(Ordering::Relaxed);
-        if addr == 0 {
+        let unavailable = core::ptr::addr_of!(UNAVAILABLE)
+            .cast::<core::ffi::c_void>()
+            .cast_mut();
+        let mut sym = GETCPU_FN.load(Ordering::Acquire);
+        if sym.is_null() {
             // SAFETY: `RTLD_DEFAULT` and a NUL-terminated static symbol name
             // are valid arguments to `dlsym`; failure returns null.
-            let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"getcpu".as_ptr()) };
-            addr = if sym.is_null() {
-                UNAVAILABLE
+            let resolved = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"getcpu".as_ptr()) };
+            sym = if resolved.is_null() {
+                unavailable
             } else {
-                sym as usize
+                resolved
             };
-            GETCPU_FN.store(addr, Ordering::Relaxed);
+            GETCPU_FN.store(sym, Ordering::Release);
         }
-        if addr == UNAVAILABLE {
+        if core::ptr::eq(sym, unavailable) {
             // SAFETY: `SYS_getcpu` takes `(unsigned *cpu, unsigned *node,
             // struct getcpu_cache *unused)`. `cpu` and `node_out` are valid,
             // aligned locals (or null); the third argument is ignored since
@@ -135,12 +138,14 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
                 )
             }
         } else {
-            // SAFETY: `addr` was returned by `dlsym(RTLD_DEFAULT, "getcpu")`,
-            // which matches glibc's `int getcpu(unsigned *cpu, unsigned *node,
-            // struct getcpu_cache *tcache)` signature and routes through vDSO.
-            // `cpu` and `node_out` are valid, aligned locals (or null for
-            // `node_out`).
-            let getcpu: GetcpuFn = unsafe { core::mem::transmute(addr) };
+            // SAFETY: `sym` was returned by `dlsym(RTLD_DEFAULT, "getcpu")`
+            // and published with `Release` / loaded with `Acquire`, preserving
+            // its provenance. The resolved symbol matches glibc's
+            // `int getcpu(unsigned *cpu, unsigned *node, struct getcpu_cache *tcache)`
+            // signature and routes through vDSO. `cpu` and `node_out` are
+            // valid, aligned locals (or null for `node_out`).
+            let getcpu: GetcpuFn =
+                unsafe { core::mem::transmute::<*mut core::ffi::c_void, GetcpuFn>(sym) };
             unsafe {
                 core::ffi::c_long::from(getcpu(
                     core::ptr::addr_of_mut!(cpu),
@@ -229,4 +234,35 @@ fn query_os(scope: ProbeScope) -> Option<RawLocality> {
 #[cfg(not(any(all(target_os = "linux", not(miri)), all(windows, not(miri)))))]
 fn query_os(_scope: ProbeScope) -> Option<RawLocality> {
     None
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::try_current_numa_node;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn concurrent_node_probes_succeed_consistently() {
+        const THREADS: usize = 8;
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+        for _ in 0..THREADS {
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..64 {
+                    let node = try_current_numa_node();
+                    if let Some(node) = node {
+                        assert!(
+                            usize::try_from(node.get()).expect("node id fits usize")
+                                < crate::topology::MAX_NUMA_NODE_IDS
+                        );
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("probe thread finished cleanly");
+        }
+    }
 }
